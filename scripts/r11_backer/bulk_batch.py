@@ -35,14 +35,14 @@ def prepare(index, read, journal, access, stage, destination, *, known_requests=
     return prepare_windows(index, windows, journal, access, stage, destination)
 
 
-def prepare_windows(index, windows, journal, access, stage, destination):
+def prepare_windows(index, windows, journal, access, stage, destination, *, capture=False):
     count = sum(row["max_pages"] for row in windows)
     file_ids = iter(journal.new_ids(count)) if count else iter(())
     folders = {}
     items = []
     verify_private_folder(stage, access)
     for row in windows:
-        exploratory = row["completeness"].get("planned_class") == "EXPLORATION"
+        exploratory = row["completeness"].get("planned_class") == "EXPLORATION" and not capture
         if not exploratory and row["anchor_month"] not in folders:
             folders[row["anchor_month"]] = destination(row, access, create=True)
         items.append(row | {"destination": stage if exploratory else folders[row["anchor_month"]],
@@ -318,6 +318,15 @@ def accepted_proof(manifest, item, task, access, comparison=None):
         require(digest(raw) == page["raw_sha"] and digest(packed) == page["packed_sha"], "NATIVE_STAGE_DIGEST")
         raw_pages.append((page["params"], raw))
         packed_pages.append(packed)
+    if manifest.get("capture_policy"):
+        from .bronze_capture import POLICY, capture_proof, logical_keys
+
+        require(manifest["capture_policy"] == POLICY, "BRONZE_CAPTURE_POLICY")
+        proof, rows = capture_proof(item, task["pages"], [(raw, packed) for (_, raw), packed in zip(raw_pages, packed_pages, strict=True)], comparison)
+        keys = sorted(logical_keys(item, rows))
+        proof["observed_key_count"] = len(keys)
+        proof["observed_key_set_sha256"] = digest(encode(keys))
+        return proof, packed_pages
     rule = check_window(item)
     checked = item
     if item["completeness"]["method"] == "deferred_source_reconciliation":
@@ -351,6 +360,10 @@ def accepted_proof(manifest, item, task, access, comparison=None):
 
 def accept(manifest, record, journal, access, *, destination, audit=False, reread_verified=True, comparison_reader=None,
            capacity=None):
+    if manifest.get("capture_policy"):
+        from .bronze_ledgers import accept_batch
+
+        return accept_batch(manifest, record, journal, access, destination, capacity, comparison_reader, audit=audit)
     check_batch(manifest, record)
     tasks = deepcopy(record["state"]["tasks"])
     parents = {}

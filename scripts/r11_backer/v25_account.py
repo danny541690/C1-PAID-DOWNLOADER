@@ -163,9 +163,12 @@ class FinMindTransport:
         try:
             answer = operation()
             raw = answer[0] if kind == "data" else None
+            raw_sha = digest(raw) if raw is not None else None
             body = json.loads(raw) if kind == "data" else answer
             code = provider_block_code(body.get("status")) if isinstance(body, dict) else None
             detail = {"http_success": True, "provider_code": code, "elapsed_seconds": round(monotonic() - t0, 4)}
+            if raw_sha is not None:
+                detail["raw_sha256"] = raw_sha
             retry_after = body.get("retry_after") if isinstance(body, dict) else None
         except HTTPError as error:
             code = error.code
@@ -177,8 +180,11 @@ class FinMindTransport:
         except (OSError, ValueError, RuntimeError, IncompleteRead, EOFError) as error:
             retry = transient(error)
             self.broker.result(grant, started, status="NETWORK_OR_INVALID_RESPONSE", transient=retry, code=None if retry else 500)
+            message = str(error)
+            if not message.isascii() or not message.replace("_", "").isupper() or len(message) > 120:
+                message = type(error).__name__
             return {"status": "NETWORK_OR_INVALID_RESPONSE", "classification": type(error).__name__, "retryable": retry,
-                    "elapsed_seconds": round(monotonic() - t0, 4)}, None
+                    "message": message, "elapsed_seconds": round(monotonic() - t0, 4)}, None
         if code:
             self.broker.result(grant, started, status=f"PAYLOAD_{code}", code=code, retry_after=retry_after)
             return detail | {"status": "PROVIDER_BLOCK", "retryable": False}, None
@@ -187,6 +193,8 @@ class FinMindTransport:
                   if kind == "data" else (type(body.get("api_request_limit")) is int and type(body.get("user_count")) is int))
         self.broker.result(grant, started, status="HTTP_RESPONSE_VERIFIED" if usable else "SOURCE_STATUS_UNVERIFIED",
                            code=200 if usable else 422, observed=body if usable and kind == "account" else None)
+        if not usable and isinstance(body, dict) and isinstance(body.get("msg"), str):
+            detail["message"] = body["msg"].replace(self._token, "[redacted]")[:512]
         return detail | {"status": "HTTP_RESPONSE_VERIFIED" if usable else "SOURCE_STATUS_UNVERIFIED",
                          "retryable": False}, answer if usable else None
 

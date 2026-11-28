@@ -65,6 +65,40 @@ def stable_witness_ref(witness):
     return witness["evidence_sha256"]
 
 
+def compare_captured_rows(item, rows, witness=None):
+    """Optional comparisons produce follow-up findings after Bronze capture."""
+    expected = item["completeness"]
+    if witness is not None:
+        try:
+            expected = read_comparison(item, witness)
+        except (KeyError, TypeError, ValueError):
+            return {"REFERENCE_EVIDENCE_UNUSABLE": True}, "NOT_CHECKED"
+    method = expected["method"]
+    if method == "confirmed_empty":
+        return ({"OFFICIAL_ROW_COUNT_DIFFERS": {"expected": 0, "observed": len(rows)}}, "REFERENCE_COMPARED") if rows else ({}, "CONFIRMED_EMPTY")
+    if method == "expected_keys":
+        rule = check_window(item)
+        observed = {encode([row.get(field) for field in rule.key_fields]) for row in rows if isinstance(row, dict)}
+        reference = {encode(key) for key in expected["keys"]}
+        missing, extra = len(reference - observed), len(observed - reference)
+        findings = {"OFFICIAL_COVERAGE_DIFFERS": {"missing_keys": missing, "extra_keys": extra}} if missing or extra else {}
+        if len(rows) != len(reference):
+            findings["OFFICIAL_ROW_COUNT_DIFFERS"] = {"expected": len(reference), "observed": len(rows)}
+        return findings, "REFERENCE_COMPARED"
+    if method in {"expected_multiset", "split_reconciliation"}:
+        reference = Counter(expected["row_hashes"])
+        observed = Counter(digest(encode(row)) for row in rows)
+        count = sum(reference.values())
+        findings = {}
+        if len(rows) != count:
+            findings["OFFICIAL_ROW_COUNT_DIFFERS"] = {"expected": count, "observed": len(rows)}
+        if observed != reference:
+            findings["SOURCE_VALUE_OR_ROW_DIFFERENCE"] = {"missing_or_modified": sum((reference - observed).values()),
+                                                          "extra_or_modified": sum((observed - reference).values())}
+        return findings, "REFERENCE_COMPARED"
+    return {}, "NOT_CHECKED"
+
+
 def coverage_inventory(item, rows):
     """Canonical native coverage independent from query shape and request ID."""
     rule = check_window(item)

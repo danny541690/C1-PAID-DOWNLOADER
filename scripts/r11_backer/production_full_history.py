@@ -8,8 +8,9 @@ import json
 import os
 from time import time
 
-from . import autonomous_quota as quota, bulk_batch, executable_manifest_v26 as manifest, release_batch
+from . import autonomous_quota as quota, bronze_dispatch, bronze_ledgers, bulk_batch, executable_manifest_v26 as manifest, release_batch
 from .archive import compress_original
+from .bronze_capture import POLICY, VERIFIED
 from .bulk_manifest import SNAPSHOT_ZONE, packed_limit
 from .cross_run_ledger import DriveJournal
 from .drive_pilot import ROOT, ensure, find, read_drive_bytes, token
@@ -36,6 +37,7 @@ BATCH_NAME = "NATIVE_BATCH.json"
 SUMMARY = "B10_MASTER_RECEIPTS.json"
 TERMINAL = {"VERIFIED", "REPAIR", "BLOCKED", "EXPLORATION_CAPTURED", "REUSED"}
 WORK_PER_RUN = 12
+BRONZE_BATCH = 96
 
 
 def count_status(state):
@@ -46,7 +48,8 @@ def initial_control(sealed, authorization, order):
     require(authorization["manifest_sha256"] == INDEX_SHA, "V26R_WRONG_CAMPAIGN_MANIFEST")
     return {"campaign": CAMPAIGN, "release": {"id": authorization["file_id"], "sha256": authorization["sha256"]},
             "manifest_sha256": INDEX_SHA, "slot": 0, "batch_number": 0, "first_receipt_verified": False,
-            "queues": list(order), "cursors": {name: manifest.origin(sealed.index, name) for name in order if name != "inherited"},
+            "queues": list(order), "cursors": {name: manifest.origin(sealed.index, name) for name in order
+                                              if name not in {"inherited", "legacy_repair"}},
             "inherited_offset": 0, "active": None, "totals": {}, "source_requests": 0, "b09_requests": 0,
             "stored_new_bytes": 0, "distinct_verified_rows": 0, "batches_committed": 0, "last_batch": None,
             "wait": None, "baseline_master_sha256": authorization["master_sha256"]}
@@ -70,14 +73,16 @@ class LiveContext(Context):
 
 
 class Runtime:
-    def __init__(self, access, sealed, authorization, parent, master, bronze, *, isolation=False, origin=None):
+    def __init__(self, access, sealed, authorization, parent, master, bronze, *, isolation=False, origin=None, legacy_master=None):
         self.access, self.sealed, self.auth = access, sealed, authorization
         self.parent, self.master, self.bronze = parent, master, bronze
         self.isolation, self.origin = isolation, origin
+        self.capture = authorization.get("policy") == POLICY
+        self.legacy_master = legacy_master or master
         self.run = int(os.environ["GITHUB_RUN_ID"])
         self.attempt = int(os.environ["GITHUB_RUN_ATTEMPT"])
-        self.order = ("certified", "normal", "exploration") if isolation else QUEUE_ORDER
-        self.step_limit = 1 if isolation else WORK_PER_RUN
+        self.order = ("certified", "normal", "exploration") if isolation else QUEUE_ORDER + (("legacy_repair",) if self.capture else ())
+        self.step_limit = 1 if isolation else BRONZE_BATCH if self.capture else WORK_PER_RUN
         self._baseline = None
 
     def baseline(self):
@@ -91,7 +96,7 @@ class Runtime:
             self._baseline = read_json_file(self.parent, path, self.access)
             return self._baseline
         context = LiveContext(self.access)
-        current = self.master.head()
+        current = self.legacy_master.head()
         require(digest(encode(current)) == self.auth["master_sha256"], "V26R_LATEST_MASTER_REQUIRES_RECONCILIATION")
         active = active_snapshot(context)
         require(not active["dispositions"].get("HOLD") and not active["dispositions"].get("REUSABLE_STAGED"),
@@ -108,8 +113,10 @@ class Runtime:
         carry = coverage_snapshot(self.sealed, active)
         b09 = self.sealed.read("B09_QUEUE.json")
         pending = {key: b09[key] for key in ("legacy", "historical_source", "historical_calendar", "boundary_and_source")}
+        legacy_repair, legacy_unmapped = self.load_legacy_repairs(pending["legacy"]) if self.capture else ([], [])
         data = {"master_sha256": self.auth["master_sha256"], "positions": active["dispositions"],
                 "waiting": waiting, "coverage": carry, "b09": pending,
+                "legacy_repair": legacy_repair, "legacy_unmapped": legacy_unmapped,
                 "receipt_source_count": carry["unique_verified_source_requests"],
                 "legacy_verified_active": [{"task_id": row["task_id"], "receipt": row["receipt"]}
                     for row in active["tasks"] if row["disposition"] == "VERIFIED_RECEIPT"]}
@@ -117,15 +124,47 @@ class Runtime:
         self._baseline = read_json_file(self.parent, path, self.access)
         return self._baseline
 
+    def load_legacy_repairs(self, rows):
+        from concurrent.futures import ThreadPoolExecutor
+
+        def one(batch_name):
+            try:
+                folder = here(batch_name, self.legacy_master.parent, self.access, create=False)
+                body = read_json_file(folder, release_batch.MANIFEST_NAME, self.access)
+                head = DriveJournal(folder, self.access).head()
+                require(head and head["state"]["manifest_sha"] == digest(encode(body)), "BRONZE_LEGACY_REPAIR_BINDING")
+                return {row["task_id"]: (row, head["state"]["tasks"][row["task_id"]]) for row in body["items"]}
+            except (OSError, ValueError, RuntimeError, KeyError):
+                return {}
+
+        names = sorted({row["batch"] for row in rows})
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            batches = dict(zip(names, pool.map(one, names), strict=True))
+        mapped, unmapped = [], []
+        for row in rows:
+            match = batches[row["batch"]].get(row["task_id"])
+            if not match or match[1]["status"] != "BLOCKED" or match[1].get("reason") != row["reason"]:
+                unmapped.append(row | {"bronze_disposition": "LEGACY_RECORD_REQUIRES_FOLLOW_UP"})
+                continue
+            original, prior = match
+            mapped.append(legacy_item(original, {"archived_blocker": row, "prior_status": prior["status"]}) | {"legacy_repair": True})
+        return mapped, unmapped
+
     def state(self, allow_launch=False):
         rec = self.master.head()
         require(rec is not None, "V26R_MASTER_MISSING")
         value = rec["state"].get(NAMESPACE)
         if value is None:
-            require(allow_launch and digest(encode(rec)) == self.auth["master_sha256"], "V26R_LAUNCH_APPROVAL_OR_ANCHOR")
+            require(allow_launch and digest(encode(self.legacy_master.head())) == self.auth["master_sha256"],
+                    "V26R_LAUNCH_APPROVAL_OR_ANCHOR")
             carry = self.baseline()
             require(carry["master_sha256"] == self.auth["master_sha256"], "V26R_CARRY_FORWARD_ANCHOR")
             value = initial_control(self.sealed, self.auth, self.order)
+            if self.capture:
+                value.update({"policy": POLICY, "active_batch_target": BRONZE_BATCH, "quality_pending": 0,
+                              "quality_findings": 0, "empty_unclassified": 0, "reused": 0, "unknown_requests": 0,
+                              "legacy_repair_offset": 0, "unmapped_legacy_repairs": len(carry.get("legacy_unmapped", ())),
+                              "distinct_verified_rows": None})
             if self.isolation:
                 value["cursors"]["normal"]["dataset_offset"] = carry["normal_split_dataset_offset"]
             rec = advance(self.master, rec, **{NAMESPACE: value})
@@ -148,6 +187,9 @@ class Runtime:
     def account(self):
         folder = here("TEST_ACCOUNT", self.parent, self.access, create=False) if self.isolation else self.sealed.account_folder()
         return DriveJournal(folder, self.access)
+
+    def request_index(self):
+        return here("VERIFIED_REQUEST_INDEX", self.parent, self.access, create=True)
 
     def available(self):
         if self.isolation:
@@ -185,37 +227,62 @@ class Runtime:
             fid, raw = original(self.access, parent, BATCH_NAME)
             batch = json.loads(raw)
         else:
-            if queue == "inherited":
+            if queue in {"inherited", "legacy_repair"}:
                 from .bulk_batch import prepare_windows
 
-                start = control["inherited_offset"]
-                selected = baseline["waiting"][start:start + self.step_limit]
-                batch = prepare_windows(index, selected, batch_store, self.access, staging, self.resolve_destination) | {
-                    "v26_cursor": {"inherited_offset": start}, "v26_next_cursor": {"inherited_offset": start + len(selected)},
-                    "v26_exhausted": start + len(selected) >= len(baseline["waiting"]), "v26_overlap_holds": []}
+                offset = queue + "_offset"
+                start = control[offset]
+                records = baseline["waiting" if queue == "inherited" else "legacy_repair"]
+                selected = records[start:start + control.get("active_batch_target", self.step_limit)]
+                batch = prepare_windows(index, selected, batch_store, self.access, staging, self.resolve_destination,
+                                        capture=self.capture) | {
+                    "v26_cursor": {offset: start}, "v26_next_cursor": {offset: start + len(selected)},
+                    "v26_exhausted": start + len(selected) >= len(records), "v26_overlap_holds": []}
             else:
-                limit = 1 if queue == "certified" and not control["first_receipt_verified"] else self.step_limit
+                limit = 1 if not control["first_receipt_verified"] or self.isolation else control.get("active_batch_target", self.step_limit)
                 capture = datetime.now(SNAPSHOT_ZONE).isoformat()
                 batch = prepare_native_segment(index, self.sealed.read, batch_store, self.access, staging,
                        resolve_destination=self.resolve_destination, cursor=control["cursors"][queue], limit=limit,
-                       known_requests=baseline["coverage"]["exact"], capture_at=capture)
+                       known_requests=baseline["coverage"]["exact"], capture_at=capture, capture=self.capture)
                 if self.isolation:
                     batch["v26_exhausted"] = True
             batch |= {"campaign": CAMPAIGN, "release_sha256": self.auth["sha256"], "queue": queue,
                       "batch_number": control["batch_number"]}
+            if self.capture:
+                batch |= {"capture_policy": POLICY, "created_at": int(time())}
             fid = write_json(parent, BATCH_NAME, json.loads(encode(batch)), self.access)
-        expected_cursor = ({"inherited_offset": control["inherited_offset"]} if queue == "inherited"
+        expected_cursor = ({queue + "_offset": control[queue + "_offset"]} if queue in {"inherited", "legacy_repair"}
                            else control["cursors"][queue])
         require(batch["queue"] == queue and batch["campaign"] == CAMPAIGN and batch["batch_number"] == control["batch_number"]
                 and batch["stage"] == staging and batch["v26_cursor"] == expected_cursor and
                 batch["index_sha256"] == INDEX_SHA and batch["release_sha256"] == self.auth["sha256"],
                 "V26R_BATCH_PLAN_MISMATCH")
         if not batch_store.head():
-            batch_store.initialize(bulk_batch.initial(batch))
+            value = bulk_batch.initial(batch)
+            if self.capture:
+                self.apply_reuse(batch, value, baseline)
+            batch_store.initialize(value)
         control = control | {"active": {"folder_id": parent, "file_id": fid, "sha256": digest(encode(batch)),
                                         "queue": queue, "ordinal": control["batch_number"]}, "wait": None}
         rec = advance(self.master, rec, **{NAMESPACE: control})
         return rec, control, batch, batch_store, None
+
+    def apply_reuse(self, batch, value, baseline):
+        from concurrent.futures import ThreadPoolExecutor
+
+        request_index = self.request_index()
+        keys = [bronze_ledgers.query_key(item) for item in batch["items"]]
+        require(len(keys) == len(set(keys)), "BRONZE_DUPLICATE_REQUEST_IN_BATCH")
+
+        def lookup(item):
+            key = bronze_ledgers.query_key(item)
+            return bronze_ledgers.known_capture(request_index, item, self.access) or baseline["coverage"].get("sources", {}).get(key)
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for item, receipt in zip(batch["items"], pool.map(lookup, batch["items"]), strict=True):
+                value["tasks"][item["task_id"]]["ready_at"] = batch["created_at"]
+                if receipt:
+                    value["tasks"][item["task_id"]] |= {"status": "REUSED", "receipt": receipt}
 
     def active_batch(self, control):
         active = control["active"]
@@ -249,6 +316,17 @@ class Runtime:
             if batch is None:
                 return {"state": deferred or "COMPLETE", "stage": phase}
         row = store.head()
+        if self.capture:
+            with self.transport(batch) as transport:
+                if transport.broker.book["auth_hold"]:
+                    return {"state": "STOP_AUTH"}
+                advanced = bronze_dispatch.dispatch(batch, row, store, self.access, self.run, transport, capacity,
+                    workers=1 if self.isolation else bronze_dispatch.WORKERS, ceiling=1 if self.isolation else max(self.step_limit, len(batch["items"])),
+                    interrupt=interrupt, recovery_now=int(time()) + 181 if self.isolation and phase == "resume" else None)
+            return {"state": "BATCH_CHECKPOINTED", "slot": current["slot"], "queue": batch["queue"],
+                    "batch_number": current["batch_number"], "states": count_status(advanced["state"]),
+                    "physical_primary_attempt_events": len(advanced["state"]["events"]) - len(row["state"]["events"]),
+                    "capacity": advanced["state"].get("capacity_guard")}
         evidence = self.evidence(current, create=True)
         ready = row["state"]["tasks"]
         blocked = {}
@@ -299,6 +377,15 @@ class Runtime:
         batch, store = self.active_batch(current)
         if batch is None:
             return {"state": "NO_ACTIVE_BATCH"}
+        if self.capture:
+            guard = CapacityGuard(self.available)
+            evidence = EvidenceStore(None, self.access, self.auth.get("approved_source_proofs"))
+            row = bulk_batch.accept(batch, store.head(), store, self.access, destination=self.resolve_destination,
+                                    comparison_reader=evidence.official, capacity=guard)
+            if any(row["status"] not in bronze_ledgers.TERMINAL for row in row["state"]["tasks"].values()):
+                return {"state": "BATCH_REMAINS_OPEN", "states": count_status(row["state"])}
+            archived = self.commit_capture_receipts(rec, current, batch, row)
+            return self.commit_master(rec, current, batch, archived)
         evidence = self.evidence(current, create=True)
         guard = CapacityGuard(self.available)
 
@@ -311,6 +398,22 @@ class Runtime:
             return {"state": "BATCH_REMAINS_OPEN", "states": count_status(row["state"])}
         archived = self.commit_receipts(current, batch, row, evidence)
         return self.commit_master(rec, current, batch, archived)
+
+    def commit_capture_receipts(self, master, control, batch, record):
+        active = control["active"]
+        folder = active["folder_id"]
+        if find(folder, SUMMARY, self.access):
+            result = read_json_file(folder, SUMMARY, self.access)
+            require(result["manifest_sha256"] == active["sha256"] and
+                    result["batch_journal_sha256"] == digest(encode(record)) and
+                    result["commit_master_sequence"] == master["sequence"] + 1, "BRONZE_BATCH_RECOVERY_BINDING")
+            return result
+        result = bronze_ledgers.summarize(batch, record, folder, self.request_index(), self.access, master_sequence=master["sequence"] + 1)
+        result |= {"manifest_sha256": active["sha256"], "batch_journal_sha256": digest(encode(record)),
+                   "batch_number": active["ordinal"], "queue": batch["queue"], "commit_master_sequence": master["sequence"] + 1,
+                   "capacity": record["state"].get("capacity_guard")}
+        write_json(folder, SUMMARY, result, self.access)
+        return result
 
     def commit_receipts(self, control, batch, record, evidence):
         active = control["active"]
@@ -360,19 +463,33 @@ class Runtime:
     def commit_master(self, rec, control, batch, summary):
         # One atomic transition commits both the credited receipts and the next
         # cursor. An interrupted retry cannot advance it or count it twice.
-        verified = summary["states"].get("VERIFIED", 0)
+        capture = batch.get("capture_policy") == POLICY
+        verified = summary["states"].get(VERIFIED if capture else "VERIFIED", 0)
         ready = control["first_receipt_verified"] or verified > 0
         next_control = control | {
             "active": None, "first_receipt_verified": ready, "batch_number": control["batch_number"] + 1,
             "batches_committed": control["batches_committed"] + 1,
             "totals": dict(Counter(control["totals"]) + Counter(summary["states"])),
-            "distinct_verified_rows": control["distinct_verified_rows"] + summary["new_native_rows"],
+            "distinct_verified_rows": None if capture else control["distinct_verified_rows"] + summary["new_native_rows"],
             "stored_new_bytes": control["stored_new_bytes"] + sum(row["proof"]["bytes"] for row in summary["receipts"].values()),
             "source_requests": control["source_requests"] + summary["source_requests"],
             "b09_requests": control["b09_requests"] + summary["b09_requests"],
             "last_batch": control["active"] | {"summary_sha256": digest(encode(summary)), "accept_run": self.run}}
-        if batch["queue"] == "inherited":
-            next_control["inherited_offset"] = batch["v26_next_cursor"]["inherited_offset"]
+        if capture:
+            target = control["active_batch_target"]
+            if summary["capacity"] and summary["capacity"]["state"] == "WARN":
+                target = max(24, target // 2)
+            elif ready:
+                target = min(BRONZE_BATCH, target + 12)
+            next_control.update({"active_batch_target": target, "quality_pending": control["quality_pending"] + summary["quality_pending"],
+                                 "quality_findings": control["quality_findings"] + summary["quality_findings"],
+                                 "empty_unclassified": control["empty_unclassified"] + summary["empty_unclassified"],
+                                 "reused": control["reused"] + summary["reused_count"],
+                                 "unknown_requests": control["unknown_requests"] + summary["request_outcomes_unconfirmed"]})
+            next_control["last_batch"]["artifacts"] = summary["artifacts"]
+        if batch["queue"] in {"inherited", "legacy_repair"}:
+            offset = batch["queue"] + "_offset"
+            next_control[offset] = batch["v26_next_cursor"][offset]
         else:
             next_control["cursors"] = control["cursors"] | {batch["queue"]: batch["v26_next_cursor"]}
         if batch["v26_exhausted"]:
@@ -383,10 +500,11 @@ class Runtime:
 
     def next_action(self, *, check_capacity=True):
         _, current = self.state()
+        capture = getattr(self, "capture", False)
         if current["slot"] >= len(current["queues"]) and not current["active"]:
-            return {"state": "COMPLETE", "continue_now": False}
+            return {"state": bronze_ledgers.close_state(current) if capture else "COMPLETE", "continue_now": False}
         if not current["first_receipt_verified"] and current["slot"] > 0:
-            return {"state": "FIRST_BATCH_UNVERIFIED", "continue_now": False}
+            return {"state": "HOLD_ENGINE" if capture else "FIRST_BATCH_UNVERIFIED", "continue_now": False}
         _, book, _ = quota.open_book(self.account())
         now = int(time())
         if book["auth_hold"]:
@@ -406,31 +524,42 @@ class Runtime:
                 return {"state": "WAIT_CAPACITY", "continue_now": False, "capacity": potential}
         if batch:
             tasks = execution["state"]["tasks"]
+            terminal = bronze_ledgers.TERMINAL if capture else TERMINAL
             deadlines = [max(task.get("retry_after", 0), task.get("pending", {}).get("lease_until", 0),
-                             task.get("comparison", {}).get("retry_at", 0)) for task in tasks.values()
-                         if task["status"] not in TERMINAL]
+                             task.get("comparison", {}).get("retry_at", 0), task.get("accept_retry_at", 0)) for task in tasks.values()
+                         if task["status"] not in terminal]
             if deadlines and min(deadlines) > now:
                 return {"state": "WAIT_CHECKPOINT", "retry_at": min(deadlines), "continue_now": False}
-        return {"state": "RUNNABLE", "continue_now": True, "next_phase": "continue"}
+        repair = current["queues"][current["slot"]] == "legacy_repair" or batch and any(task.get("attempts", 0) > 0 and
+             task["status"] in {"READY", "REQUESTING"} for task in execution["state"]["tasks"].values())
+        return {"state": "RUNNING_REPAIR" if capture and repair else "RUNNABLE", "continue_now": True, "next_phase": "continue"}
 
 
 def live_runtime(access, sealed, release_file, phase):
+    from . import rb_governance
+
     authorized = approval(sealed, release_file, os.environ.get("R12R_ACTIVE_RELEASE_FILE_ID"))
     require(os.environ.get("GITHUB_EVENT_NAME") in {"workflow_dispatch", "schedule"} and
             os.environ.get("GITHUB_REPOSITORY") == "danny541690/C1-PAID-DOWNLOADER" and
             os.environ.get("R12R_WORKFLOW_INVOKE") == WORKFLOW, "V26R_OFFICIAL_WORKFLOW_REQUIRED")
+    rb_governance.verify_release(sealed, authorized, WORKFLOW)
     if phase in {"admission", "launch"}:
-        sealed.check_consumers()
+        rb_governance.runtime_isolation(sealed, WORKFLOW)
     prior_parent, master_root = management(access, create=False)
-    master = DriveJournal(master_root, access)
-    current = master.head()
-    require(current and (current["state"].get(NAMESPACE) or digest(encode(current)) == authorized["master_sha256"]),
+    old_master = DriveJournal(master_root, access)
+    current = old_master.head()
+    require(current and digest(encode(current)) == authorized["master_sha256"],
             "V26R_APPROVED_MASTER_DRIFT")
-    parent = here(CAMPAIGN, prior_parent, access, create=phase == "launch") if phase != "admission" else prior_parent
+    parent, master = prior_parent, old_master
     if phase != "admission":
-        parent = here(f"RELEASE_{release_file}", parent, access, create=phase == "launch")
+        campaign = here(CAMPAIGN, prior_parent, access, create=phase == "launch")
+        master = DriveJournal(here("B00_MASTER", campaign, access, create=phase == "launch"), access)
+        if phase == "launch" and master.head() is None:
+            master.initialize({"legacy_master": {"folder_id": master_root, "sequence": current["sequence"],
+                                                   "sha256": authorized["master_sha256"]}, "totals": current["state"]["totals"]})
+        parent = here(f"RELEASE_{release_file}", campaign, access, create=phase == "launch")
     bronze = private_path(access, ROOT, "20_BRONZE")
-    return Runtime(access, sealed, authorized, parent, master, bronze)
+    return Runtime(access, sealed, authorized, parent, master, bronze, legacy_master=old_master)
 
 
 def run_cli(args):
@@ -448,6 +577,10 @@ def run_cli(args):
         workflow_output("admitted", "true")
     elif args.phase == "accept":
         result = target.accept()
+    elif args.phase == "progress":
+        from .rb_progress import publish
+
+        result = publish(target)
     elif args.phase == "next":
         result = target.next_action()
         workflow_output("continue_now", "true" if result["continue_now"] else "false")

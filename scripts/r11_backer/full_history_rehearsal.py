@@ -7,12 +7,13 @@ import json
 import os
 from pathlib import Path
 
-from . import autonomous_quota as quota, executable_manifest_v26 as manifest
+from . import autonomous_quota as quota, executable_manifest_v26 as manifest, rb_governance as rb
+from .bronze_capture import POLICY, VERIFIED
 from .bulk_manifest import SNAPSHOT_ZONE
 from .cross_run_ledger import DriveJournal
 from .drive_pilot import ROOT, token
 from .final_readiness_v2 import SOP, SOP_SHA, TASK_ID, original, private_path, snapshot
-from .full_release_evidence import BASE_COMMIT, BASE_REPORT_SHA, BASE_RUN, BRANCH, CAMPAIGN, INDEX_FILE, INDEX_SHA, SPEC_SHA, WORKFLOW, Sealed
+from .full_release_evidence import BASE_COMMIT, BASE_REPORT_SHA, BASE_RUN, BRANCH, CAMPAIGN, INDEX_FILE, INDEX_SHA, WORKFLOW, Sealed
 from .integration_pilot import digest, encode
 from .live_recovery_canary import read_json_file, write_json
 from .production_full_history import LiveContext, NAMESPACE, Runtime, SUMMARY, here, workflow_output
@@ -21,9 +22,8 @@ from .test_archive import GitHub
 from .v2_recovery import metadata
 from .v24_coverage import active_snapshot
 
-ATTACH = "V2_6_R"
-PREFIX = "PRODUCTION_RELEASE_INTEGRATION_REPORT"
-MARKER = "[r12-v26r-integration]"
+PREFIX = "BRONZE_INTEGRATION_REPORT"
+MARKER = rb.RB_MARKER
 
 
 def origin_run(origin=None, *, allow_active=False):
@@ -43,7 +43,7 @@ def origin_run(origin=None, *, allow_active=False):
 
 
 def integration_root(access, sealed, origin, *, create=False):
-    audit = private_path(access, sealed.version, ATTACH)
+    audit = rb.version(sealed)
     return private_path(access, audit, f"{origin}_1", create=create)
 
 
@@ -118,7 +118,9 @@ def lock(access, sealed, issuer):
     jobs = list(g.pages(f"/actions/runs/{BASE_RUN}/attempts/1/jobs", "jobs"))
     require(baseline["head_sha"] == BASE_COMMIT and len(jobs) == 10 and all(row["conclusion"] == "success" for row in jobs),
             "V26R_BASE_GITHUB_EVIDENCE")
-    controls = sealed.check_consumers()
+    prior = rb.prior_integration(sealed)
+    require(prior["production_snapshot"] == current["production"], "BRONZE_V26R_MASTER_ANCHOR")
+    controls = rb.runtime_isolation(sealed, WORKFLOW)
     active = active_snapshot(LiveContext(access))
     require(active == sealed.read("ACTIVE_BATCH_RECONCILIATION.json"), "V26R_ACTIVE_ORIGINAL_READBACK")
     carry = coverage_for_rehearsal(sealed, active)
@@ -137,7 +139,8 @@ def lock(access, sealed, issuer):
                    "reserved_account_requests": 4, "actual_account_requests": 4}
         quota_book.initialize(quota.checkpoint(quota.initial(quota.utc_ms(), policy_evidence=INDEX_SHA, prior=old_cap)))
     binding = {"simulated": True, "origin_run": issuer, "sandbox": scope, "code_commit": os.environ["GITHUB_SHA"],
-               "manifest_sha256": INDEX_SHA, "file_id": f"isolated-{issuer}", "master_sha256": digest(encode(seed))}
+               "manifest_sha256": INDEX_SHA, "file_id": f"isolated-{issuer}", "master_sha256": digest(encode(seed)),
+               "policy": POLICY, "spec_sha256": rb.SPEC_SHA}
     binding["sha256"] = digest(encode(binding))
     write_json(scope, "SIMULATED_APPROVAL.json", binding, access)
     write_json(scope, "ISOLATED_BASE.json", {"master_sha256": binding["master_sha256"], "coverage": carry,
@@ -161,7 +164,7 @@ def coverage_for_rehearsal(sealed, active):
 
 def handover(access, sealed, issuer):
     # H never creates the dispatch job's per-Run folder.
-    root = private_path(access, sealed.version, ATTACH)
+    root = rb.version(sealed)
     proof = sealed.read("BASELINE_PROOFS.json")
     write_json(root, f"H_LINE_{issuer}_1.json", {"task_id": TASK_ID, "base_run": BASE_RUN, "prior_proofs_sha256": digest(encode(proof)),
         "original_manifest_immutable": True, "production_dispatch_authorized": False, "live_api_requests": 0,
@@ -179,7 +182,7 @@ def first_checkpoint(access, sealed, issuer):
     first = read_json_file(target.reserve_directory(0), SUMMARY, access)
     uncertain = store.head()
     rows = list(uncertain["state"]["tasks"].values())
-    require(first["states"] == {"VERIFIED": 1} and len(rows) == 1 and
+    require(first["states"] == {VERIFIED: 1} and len(rows) == 1 and
             rows[0]["status"] == "REQUESTING" and rows[0]["reason"] == "STAGING_RESULT_UNCERTAIN" and
             len([event for event in book["events"] if event.get("preflight") is False]) == 2 and
             book["preflight"]["reserved"] == {"data": 48, "account": 4}, "V26R_EXPECTED_INTERRUPT_AND_QUOTA")
@@ -203,21 +206,23 @@ def resumed_proof(access, sealed, issuer):
     totals, source, aux = control["totals"], control["source_requests"], control["b09_requests"]
     events = [event for event in book["events"] if event.get("preflight") is False]
     require(issuer != target.run and control["slot"] == len(control["queues"]) and control["batches_committed"] == 3 and
-            totals == {"VERIFIED": 2, "EXPLORATION_CAPTURED": 1} and source == 3 and aux == 2 and len(events) == source + aux,
-            "V26R_CROSS_RUN_INTEGRATION_COUNTS")
+            totals == {VERIFIED: 3} and source == 3 and aux == 0 and len(events) == source,
+            "BRONZE_CROSS_RUN_INTEGRATION_COUNTS")
     require(len(result["receipts"]) == 1 and first["request_id"] in result["receipts"] and
-            result["states"] == {"VERIFIED": 1} and result["source_requests"] == 1 and result["b09_requests"] == 2 and
+            result["states"] == {VERIFIED: 1} and result["source_requests"] == 1 and result["b09_requests"] == 0 and
             previous["queue"] == "certified" and first["first_b10_receipt_sha256"] == digest(encode(previous)) and
-            not end["receipts"] and end["states"] == {"EXPLORATION_CAPTURED": 1} and
-            book["preflight"]["actual"] == {"data": 48, "account": 4}, "V26R_CROSS_RUN_NO_DUPLICATION")
+            len(end["receipts"]) == 1 and end["states"] == {VERIFIED: 1} and
+            book["preflight"]["actual"] == {"data": 48, "account": 4}, "BRONZE_CROSS_RUN_NO_DUPLICATION")
     result_row = result["receipts"][first["request_id"]]
-    require(result_row["proof"].get("independent_source_evidence_sha256") and not control["active"],
-            "V26R_B09_TO_B10_PROOF")
+    require(result_row["proof"]["comparison_state"] == "NOT_CHECKED" and result_row["proof"]["quality_state"] == "QUALITY_PENDING"
+            and len(result_row["proof"]["checks"]) == 7 and not control["active"], "BRONZE_CAPTURE_WITHOUT_COMPARISON")
+    require({"DOWNLOAD_LEDGER.json", "DATA_QUALITY_LEDGER.json", "COVERAGE_REPORT.json"} <= result["artifacts"].keys(),
+            "BRONZE_CROSS_RUN_LEDGER_BINDING")
     write_json(root, "ENGINE_TESTS.json", {"origin_run": issuer, "resume_run": target.run,
-       "primary_requests": source, "source_comparison_requests": aux, "unique_verified_receipts": totals["VERIFIED"],
+       "primary_requests": source, "source_comparison_requests": aux, "unique_verified_receipts": totals[VERIFIED],
        "normal_batch_accepted": True, "broader_replay_first_b10_verified": True, "isolated_master_sequence": done["sequence"],
        "verified_raw_and_gzip_sha": True, "same_staged_request_adopted": True,
-       "same_existing_receipt_no_duplicate": True, "exploration_saved_outside_bronze": True,
+       "same_existing_receipt_no_duplicate": True, "exploration_captured_with_quality_pending": True,
        "shared_book_rolling_limit": book["limit"], "shared_book_preflight_cap_untouched": True,
        "live_finmind_requests": 0}, access)
 
@@ -233,7 +238,7 @@ def report(access, sealed, issuer):
     lock = read_json_file(root, "LOCK.json", access)
     current = immutable_state(sealed)
     names = ("LOCK.json", f"H_LINE_{issuer}_1.json", "CROSS_RUN_CHECKPOINT.json", "ENGINE_TESTS.json")
-    handover_parent = private_path(access, sealed.version, ATTACH)
+    handover_parent = rb.version(sealed)
     refs = {}
     for name in names:
         try:
@@ -245,9 +250,9 @@ def report(access, sealed, issuer):
     complete = all(name in refs for name in names) and matches
     outcome = "READY_FOR_PRODUCTION_LAUNCH" if complete else "HOLD_WITH_EVIDENCE"
     check = read_json_file(root, "ENGINE_TESTS.json", access) if "ENGINE_TESTS.json" in refs else {}
-    value = {"task_id": TASK_ID, "revision": "V2.6-R", "spec_sha256": SPEC_SHA, "result": outcome, "run_id": run,
+    value = {"task_id": TASK_ID, "revision": "V2.6-RB", "spec_sha256": rb.SPEC_SHA, "result": outcome, "run_id": run,
         "attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]), "commit": os.environ["GITHUB_SHA"], "workflow": WORKFLOW,
-        "baseline": {"run": BASE_RUN, "commit": BASE_COMMIT, "report_sha256": BASE_REPORT_SHA},
+        "baseline": {"run": rb.R_RUN, "commit": rb.R_COMMIT, "report_sha256": rb.R_SHA},
         "manifest": {"file_id": INDEX_FILE, "sha256": INDEX_SHA, "planned_requests": sealed.index["planned_request_count"]},
         "campaign": CAMPAIGN, "admission_requires_separate_user_record": True,
         "after_user_release": {"repository_variable": "R12R_ACTIVE_RELEASE_FILE_ID", "approval_folder": "00_SHARED_CONTEXT/PRODUCTION_RELEASES",
@@ -264,18 +269,18 @@ def report(access, sealed, issuer):
     from types import SimpleNamespace
 
     write_markdown(SimpleNamespace(root=root, access=access), PREFIX + ".md", "\n".join((
-        "# R12.1 V2.6-R 正式入口整合驗收", "", f"**{outcome}**", "",
+        "# R12.1 V2.6-RB Bronze 隔離驗收", "", f"**{outcome}**", "",
         f"正式清冊 SHA `{INDEX_SHA}`。基準 Run `{BASE_RUN}`。",
         f"演練 Run `{issuer}`、接續 Run `{run}`，Commit `{value['commit']}`。",
         "正式放行維持 HOLD，正式派發為 0。", "")))
     link, raw = original(access, root, PREFIX + ".json")
     require(link == fid and digest(raw) == digest(encode(value)), "V26R_FINAL_READBACK")
-    event = {"task_id": TASK_ID, "spec_sha256": SPEC_SHA, "revision": "V2.6-R", "run_id": run, "origin_run": issuer,
+    event = {"task_id": TASK_ID, "spec_sha256": rb.SPEC_SHA, "revision": "V2.6-RB", "run_id": run, "origin_run": issuer,
         "attempt": value["attempt"], "commit": value["commit"], "classification": "EVIDENCE",
         "report_file_id": fid, "report_sha256": digest(raw), "result": outcome, "full_download_release": "HOLD",
         "production_dispatchable": 0, "recorded_taipei": datetime.now(SNAPSHOT_ZONE).isoformat()}
     for event_type in ("HANDOVER", "TASK_EVENT", "DECISION_EVENT"):
-        write_json(sealed.shared, f"{event_type}_{TASK_ID}_V2_6_R_{run}_1.json", event | {"event_type": event_type}, access)
+        write_json(sealed.shared, f"{event_type}_{TASK_ID}_V2_6_RB_{run}_1.json", event | {"event_type": event_type}, access)
     print(outcome, flush=True)
 
 

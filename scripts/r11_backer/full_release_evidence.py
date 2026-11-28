@@ -178,7 +178,12 @@ def actual_receipt_readback(item, receipt, access):
                 info["shared"] is False, "V26R_RECEIPT_BRONZE_PARENT")
         raw, packed = read_blob(p["file_id"], item, access)
         require(digest(raw) == p["raw_sha"] and digest(packed) == p["packed_sha"], "V26R_RECEIPT_ORIGINAL_SHA")
-        pages.extend(read_rows(NativeContract(**item["native_contract"]), p["params"], raw)[0])
+        from .bronze_capture import POLICY, page_response
+
+        if receipt["proof"].get("policy") == POLICY:
+            pages.extend(page_response(item, p["params"], raw)[1])
+        else:
+            pages.extend(read_rows(NativeContract(**item["native_contract"]), p["params"], raw)[0])
     return pages
 
 

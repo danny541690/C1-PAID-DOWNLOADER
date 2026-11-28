@@ -1,4 +1,4 @@
-name: R12.1 V2.6-R Full History Production and Integration
+name: R12.1 V2.6-RB Bronze and Continuous Full History
 on:
   push:
     branches: [codex/r12-final-readiness-v2]
@@ -6,6 +6,7 @@ on:
       - .github/workflows/r12-v26r-production-full-history.yml
       - scripts/r11_backer/full_history_rehearsal.py
       - scripts/r11_backer/production_full_history.py
+      - scripts/r11_backer/bronze_*.py
   workflow_dispatch:
     inputs:
       mode:
@@ -35,11 +36,12 @@ concurrency:
 env:
   R12R_BRANCH: codex/r12-final-readiness-v2
   R12R_WORKFLOW_INVOKE: r12-v26r-production-full-history.yml
+  R12R_DEPLOY_REF: refs/tags/r12-v26rb-production
 jobs:
   H:
     if: >-
       github.repository == 'danny541690/C1-PAID-DOWNLOADER' &&
-      github.event_name == 'push' && contains(github.event.head_commit.message, '[r12-v26r-integration]')
+      github.event_name == 'push' && contains(github.event.head_commit.message, '[r12-v26rb-integration]')
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
@@ -58,7 +60,7 @@ jobs:
   integration-first:
     if: >-
       github.repository == 'danny541690/C1-PAID-DOWNLOADER' &&
-      github.event_name == 'push' && contains(github.event.head_commit.message, '[r12-v26r-integration]')
+      github.event_name == 'push' && contains(github.event.head_commit.message, '[r12-v26rb-integration]')
     runs-on: ubuntu-latest
     timeout-minutes: 23
     outputs:
@@ -77,7 +79,7 @@ jobs:
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
         run: |
-          python3 -m unittest discover -s tests -p 'test_r12_v26r_release.py' -q
+          python3 -m unittest tests.test_r12_v26rb_bronze tests.test_r12_v26r_release tests.test_r12_bulk_v24 tests.test_r12_production_download -q
           python3 -m scripts.r11_backer.full_history_rehearsal lock
           if output=$(python3 -m scripts.r11_backer.production_download admission --release-file 'isolated-not-an-approval'); then
             exit 1
@@ -121,7 +123,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Recover the same staged body, reconcile B09, accept B10, and continue exploration
+      - name: Recover the same staged body, accept Bronze and record independent quality
         env:
           R12R_EXERCISE: 'true'
           R12R_ORIGIN: ${{ inputs.integration_origin }}
@@ -133,6 +135,7 @@ jobs:
           cli=(python3 -m scripts.r11_backer.production_download)
           testargs=(--profile integration --integration-origin "$R12R_ORIGIN")
           "${cli[@]}" resume "${testargs[@]}"
+          "${cli[@]}" accept "${testargs[@]}"
           "${cli[@]}" accept "${testargs[@]}"
           "${cli[@]}" next "${testargs[@]}"
           "${cli[@]}" continue "${testargs[@]}"
@@ -158,13 +161,14 @@ jobs:
         (github.event_name == 'workflow_dispatch' && inputs.mode != 'integration-resume' &&
          inputs.integration_origin == '' && inputs.release_file == vars.R12R_ACTIVE_RELEASE_FILE_ID))
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 43
     permissions:
       contents: read
       actions: read
     outputs:
       continue_now: ${{ steps.next.outputs.continue_now }}
       control_state: ${{ steps.next.outputs.control_state || steps.admission.outputs.control_state }}
+      dispatched: ${{ steps.admission.outputs.dispatchable }}
     env:
       R12R_ACTIVE_RELEASE_FILE_ID: ${{ vars.R12R_ACTIVE_RELEASE_FILE_ID }}
       R12R_RELEASE_FILE: ${{ github.event_name == 'schedule' && vars.R12R_ACTIVE_RELEASE_FILE_ID || inputs.release_file }}
@@ -176,7 +180,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: codex/r12-final-readiness-v2
+          ref: ${{ env.R12R_DEPLOY_REF }}
           persist-credentials: false
           fetch-depth: 0
       - name: Verify the separate user release and reopen the durable scheduler
@@ -202,6 +206,7 @@ jobs:
           --release-file "$R12R_RELEASE_FILE"
       - name: B10 reads back the original, writes the Receipt and advances the Master
         if: steps.dispatch.outcome == 'success'
+        timeout-minutes: 18
         run: >-
           python3 -m scripts.r11_backer.production_download accept
           --release-file "$R12R_RELEASE_FILE"
@@ -212,9 +217,36 @@ jobs:
           python3 -m scripts.r11_backer.production_download next
           --release-file "$R12R_RELEASE_FILE"
 
-  production-next:
+  production-handover:
     needs: [production]
-    if: needs.production.outputs.continue_now == 'true'
+    if: >-
+      always() && !cancelled() && (needs.production.outputs.dispatched == 'true' ||
+        needs.production.outputs.control_state == 'COMPLETE_BRONZE' ||
+        needs.production.outputs.control_state == 'COMPLETE_WITH_DOWNLOAD_GAPS')
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.R12R_DEPLOY_REF }}
+          persist-credentials: false
+      - name: Publish private H-line reports from the committed Bronze Master
+        env:
+          GH_TOKEN: ${{ github.token }}
+          R12R_ACTIVE_RELEASE_FILE_ID: ${{ vars.R12R_ACTIVE_RELEASE_FILE_ID }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+        run: >-
+          python3 -m scripts.r11_backer.production_download progress
+          --release-file "$R12R_ACTIVE_RELEASE_FILE_ID"
+
+  production-next:
+    needs: [production, production-handover]
+    if: always() && !cancelled() && needs.production.outputs.continue_now == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 4
     permissions:
@@ -230,8 +262,11 @@ jobs:
           --ref "$R12R_BRANCH" -f mode=continue -f release_file="$R12R_RELEASE_FILE"
 
   production-finished:
-    needs: [production]
-    if: needs.production.outputs.control_state == 'COMPLETE'
+    needs: [production, production-handover]
+    if: >-
+      needs.production-handover.result == 'success' &&
+      (needs.production.outputs.control_state == 'COMPLETE_BRONZE' ||
+       needs.production.outputs.control_state == 'COMPLETE_WITH_DOWNLOAD_GAPS')
     runs-on: ubuntu-latest
     timeout-minutes: 4
     permissions:
