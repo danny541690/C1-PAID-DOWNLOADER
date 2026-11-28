@@ -42,7 +42,7 @@ def publish(runtime):
                    "legacy": master["state"].get("legacy_master")}, "latest_batch": last, "counting": states,
         "capacity": action.get("capacity"), "production_b00_commit": {"folder_id": runtime.account().parent, "sequence": ledger["sequence"],
              "sha256": digest(encode(ledger)), "rolling_limit": book["limit"], "last_rebalance": book["rebalance"]},
-        "dispatch": action, "source_attempts_committed": control["source_requests"], "repair_attempts_included": control["b09_requests"],
+        "dispatch": action, "source_attempts_committed": control["source_requests"], "b09_source_attempts_included": control["b09_requests"],
         "reserved_or_source_outcome_unknown": control["unknown_requests"], "recorded_taipei": datetime.now(SNAPSHOT_ZONE).isoformat()}
     progress = f"PRODUCTION_PROGRESS_{runtime.run}_{runtime.attempt}.json"
     progress_id = write_json(destination, progress, value, access)

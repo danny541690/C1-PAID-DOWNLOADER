@@ -6,6 +6,7 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
+import subprocess
 
 from . import autonomous_quota as quota, executable_manifest_v26 as manifest, rb_governance as rb
 from .bronze_capture import POLICY, VERIFIED
@@ -49,13 +50,17 @@ def integration_root(access, sealed, origin, *, create=False):
 
 def runtime(access, sealed, origin):
     issuer = origin_run(origin)
+    return read_runtime(access, sealed, issuer, os.environ["GITHUB_SHA"])
+
+
+def read_runtime(access, sealed, issuer, commit):
     root = integration_root(access, sealed, issuer)
     area = here("ISOLATED_RUNTIME", root, access, create=False)
     master = DriveJournal(here("MASTER", area, access, create=False), access)
     bronze = here("TEST_BRONZE", area, access, create=False)
     authority = read_json_file(area, "SIMULATED_APPROVAL.json", access)
     require(authority["simulated"] and authority["origin_run"] == issuer and authority["sandbox"] == area and
-            authority["code_commit"] == os.environ["GITHUB_SHA"], "V26R_REHEARSAL_APPROVAL_BINDING")
+            authority["code_commit"] == commit, "V26R_REHEARSAL_APPROVAL_BINDING")
     return Runtime(access, sealed, authority, area, master, bronze, isolation=True, origin=issuer)
 
 
@@ -194,8 +199,8 @@ def first_checkpoint(access, sealed, issuer):
     workflow_output("ready_for_resume", "true")
 
 
-def resumed_proof(access, sealed, issuer):
-    target = runtime(access, sealed, issuer)
+def resumed_proof(access, sealed, issuer, *, target=None, output_root=None, execution_run=None):
+    target = target or runtime(access, sealed, issuer)
     root = integration_root(access, sealed, issuer)
     first = read_json_file(root, "CROSS_RUN_CHECKPOINT.json", access)
     done, control = target.state()
@@ -206,20 +211,24 @@ def resumed_proof(access, sealed, issuer):
     totals, source, aux = control["totals"], control["source_requests"], control["b09_requests"]
     events = [event for event in book["events"] if event.get("preflight") is False]
     require(issuer != target.run and control["slot"] == len(control["queues"]) and control["batches_committed"] == 3 and
-            totals == {VERIFIED: 3} and source == 3 and aux == 0 and len(events) == source,
+            totals == {VERIFIED: 3} and source == 3 and aux == 1 and len(events) == source,
             "BRONZE_CROSS_RUN_INTEGRATION_COUNTS")
     require(len(result["receipts"]) == 1 and first["request_id"] in result["receipts"] and
             result["states"] == {VERIFIED: 1} and result["source_requests"] == 1 and result["b09_requests"] == 0 and
             previous["queue"] == "certified" and first["first_b10_receipt_sha256"] == digest(encode(previous)) and
-            len(end["receipts"]) == 1 and end["states"] == {VERIFIED: 1} and
+            len(end["receipts"]) == 1 and end["states"] == {VERIFIED: 1} and end["b09_requests"] == 1 and
+            end["source_requests"] == 1 and
             book["preflight"]["actual"] == {"data": 48, "account": 4}, "BRONZE_CROSS_RUN_NO_DUPLICATION")
     result_row = result["receipts"][first["request_id"]]
     require(result_row["proof"]["comparison_state"] == "NOT_CHECKED" and result_row["proof"]["quality_state"] == "QUALITY_PENDING"
             and len(result_row["proof"]["checks"]) == 7 and not control["active"], "BRONZE_CAPTURE_WITHOUT_COMPARISON")
     require({"DOWNLOAD_LEDGER.json", "DATA_QUALITY_LEDGER.json", "COVERAGE_REPORT.json"} <= result["artifacts"].keys(),
             "BRONZE_CROSS_RUN_LEDGER_BINDING")
-    write_json(root, "ENGINE_TESTS.json", {"origin_run": issuer, "resume_run": target.run,
-       "primary_requests": source, "source_comparison_requests": aux, "unique_verified_receipts": totals[VERIFIED],
+    if execution_run is not None:
+        require(control["last_batch"]["accept_run"] == execution_run, "BRONZE_RECHECK_EXECUTION_RUN")
+    write_json(output_root or root, "ENGINE_TESTS.json", {"origin_run": issuer, "resume_run": execution_run or target.run,
+       "primary_requests": source, "source_comparison_requests": 0, "bounded_exploration_requests": aux,
+       "unique_verified_receipts": totals[VERIFIED],
        "normal_batch_accepted": True, "broader_replay_first_b10_verified": True, "isolated_master_sequence": done["sequence"],
        "verified_raw_and_gzip_sha": True, "same_staged_request_adopted": True,
        "same_existing_receipt_no_duplicate": True, "exploration_captured_with_quality_pending": True,
@@ -227,29 +236,32 @@ def resumed_proof(access, sealed, issuer):
        "live_finmind_requests": 0}, access)
 
 
-def report(access, sealed, issuer):
+def report(access, sealed, issuer, *, audit=None):
     root = integration_root(access, sealed, issuer)
     g = GitHub()
     run = int(os.environ["GITHUB_RUN_ID"])
     jobs = {}
-    for ident in (issuer, run):
+    observed_runs = (issuer, audit["resume_run"], run) if audit else (issuer, run)
+    for ident in observed_runs:
         rows = g.pages(f"/actions/runs/{ident}/attempts/1/jobs", "jobs")
         jobs[str(ident)] = {a["name"]: {k: a[k] for k in ("id", "status", "conclusion", "html_url")} for a in rows}
     lock = read_json_file(root, "LOCK.json", access)
     current = immutable_state(sealed)
     names = ("LOCK.json", f"H_LINE_{issuer}_1.json", "CROSS_RUN_CHECKPOINT.json", "ENGINE_TESTS.json")
     handover_parent = rb.version(sealed)
+    output_root = integration_root(access, sealed, run, create=True) if audit else root
     refs = {}
     for name in names:
         try:
-            fid, data = original(access, handover_parent if name.startswith("H_LINE_") else root, name)
+            parent = handover_parent if name.startswith("H_LINE_") else output_root if name == "ENGINE_TESTS.json" else root
+            fid, data = original(access, parent, name)
             refs[name] = {"file_id": fid, "sha256": digest(data)}
         except (OSError, ValueError, RuntimeError):
             continue
     matches = current == lock["production"]
     complete = all(name in refs for name in names) and matches
     outcome = "READY_FOR_PRODUCTION_LAUNCH" if complete else "HOLD_WITH_EVIDENCE"
-    check = read_json_file(root, "ENGINE_TESTS.json", access) if "ENGINE_TESTS.json" in refs else {}
+    check = read_json_file(output_root, "ENGINE_TESTS.json", access) if "ENGINE_TESTS.json" in refs else {}
     value = {"task_id": TASK_ID, "revision": "V2.6-RB", "spec_sha256": rb.SPEC_SHA, "result": outcome, "run_id": run,
         "attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]), "commit": os.environ["GITHUB_SHA"], "workflow": WORKFLOW,
         "baseline": {"run": rb.R_RUN, "commit": rb.R_COMMIT, "report_sha256": rb.R_SHA},
@@ -261,19 +273,20 @@ def report(access, sealed, issuer):
             "automatic_resume": "Real capacity/authorization and persisted B00/B10 conditions",
             "terminal_schedule": "The workflow disables its poller when the durable campaign reaches COMPLETE."},
         "origin_run": issuer, "jobs": jobs, "artifact_readbacks": refs, "formal_snapshot_match": matches,
+        "qualification_report_folder_run": run if audit else issuer, "reused_execution": audit,
         "production_snapshot": current["production"], "isolated_engine_evidence": check,
         "new_finmind_data_requests": 0, "new_finmind_account_requests": 0,
         "full_download_release": "HOLD", "production_dispatchable": 0}
-    fid = write_json(root, PREFIX + ".json", value, access)
+    fid = write_json(output_root, PREFIX + ".json", value, access)
     from .final_readiness_v2 import write_markdown
     from types import SimpleNamespace
 
-    write_markdown(SimpleNamespace(root=root, access=access), PREFIX + ".md", "\n".join((
+    write_markdown(SimpleNamespace(root=output_root, access=access), PREFIX + ".md", "\n".join((
         "# R12.1 V2.6-RB Bronze 隔離驗收", "", f"**{outcome}**", "",
         f"正式清冊 SHA `{INDEX_SHA}`。基準 Run `{BASE_RUN}`。",
         f"演練 Run `{issuer}`、接續 Run `{run}`，Commit `{value['commit']}`。",
         "正式放行維持 HOLD，正式派發為 0。", "")))
-    link, raw = original(access, root, PREFIX + ".json")
+    link, raw = original(access, output_root, PREFIX + ".json")
     require(link == fid and digest(raw) == digest(encode(value)), "V26R_FINAL_READBACK")
     event = {"task_id": TASK_ID, "spec_sha256": rb.SPEC_SHA, "revision": "V2.6-RB", "run_id": run, "origin_run": issuer,
         "attempt": value["attempt"], "commit": value["commit"], "classification": "EVIDENCE",
@@ -282,15 +295,42 @@ def report(access, sealed, issuer):
     for event_type in ("HANDOVER", "TASK_EVENT", "DECISION_EVENT"):
         write_json(sealed.shared, f"{event_type}_{TASK_ID}_V2_6_RB_{run}_1.json", event | {"event_type": event_type}, access)
     print(outcome, flush=True)
+    require(complete, "BRONZE_QUALIFICATION_HOLD")
+
+
+def recheck(access, sealed, issuer, evidence_run):
+    """Re-score a durable rehearsal after a reporting-only correction."""
+    run = int(os.environ["GITHUB_RUN_ID"])
+    require(os.environ.get("R12R_EXERCISE") == "true" and os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch" and
+            os.environ["GITHUB_REF_NAME"] == BRANCH and "FINMIND_BACKER_TOKEN" not in os.environ and
+            issuer < evidence_run < run, "BRONZE_RECHECK_SCOPE")
+    github = GitHub()
+    first, second = (github.json(f"/actions/runs/{key}") for key in (issuer, evidence_run))
+    earlier, current = first["head_sha"], os.environ["GITHUB_SHA"]
+    require(first["conclusion"] == "success" and first["event"] == "push" and MARKER in first["head_commit"]["message"] and
+            second["conclusion"] == "failure" and second["event"] == "workflow_dispatch" and second["head_sha"] == earlier and
+            all(item["head_branch"] == BRANCH and item["path"].split("@", 1)[0].endswith(WORKFLOW) for item in (first, second)),
+            "BRONZE_RECHECK_RUN_EVIDENCE")
+    changed = set(subprocess.check_output(["git", "diff", "--name-only", earlier, current], text=True, timeout=20).splitlines())
+    require(changed and changed <= {f".github/workflows/{WORKFLOW}", "scripts/r11_backer/full_history_rehearsal.py",
+            "scripts/r11_backer/rb_progress.py", "scripts/r11_backer/rb_governance.py"}, "BRONZE_RECHECK_CORE_CHANGED")
+    target = read_runtime(access, sealed, issuer, earlier)
+    output = integration_root(access, sealed, run, create=True)
+    resumed_proof(access, sealed, issuer, target=target, output_root=output, execution_run=evidence_run)
+    report(access, sealed, issuer, audit={"commit": earlier, "resume_run": evidence_run, "reporting_paths_changed": sorted(changed)})
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("step", choices=("lock", "handover", "first_checkpoint", "resumed_proof", "report"))
+    parser.add_argument("step", choices=("lock", "handover", "first_checkpoint", "resumed_proof", "report", "recheck"))
     parser.add_argument("--origin", type=int)
+    parser.add_argument("--evidence-run", type=int)
     args = parser.parse_args()
     access = token()
     sealed = Sealed(access)
+    if args.step == "recheck":
+        require(args.origin and args.evidence_run, "BRONZE_RECHECK_INPUTS")
+        return recheck(access, sealed, args.origin, args.evidence_run)
     origin = origin_run(args.origin)
     globals()[args.step](access, sealed, origin)
 

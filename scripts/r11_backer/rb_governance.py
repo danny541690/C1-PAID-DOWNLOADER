@@ -100,7 +100,7 @@ def verify_release(sealed, record, workflow):
     prior_integration(sealed)
     require(record["policy"] == POLICY and record["spec_sha256"] == SPEC_SHA and record["spec_file_id"] == SPEC_FILE,
             "BRONZE_RELEASE_POLICY_BINDING")
-    name = f"{int(record['qualification_origin_run'])}_1"
+    name = f"{int(record['qualification_report_folder_run'])}_1"
     proofs = private_path(sealed.access, root, name)
     fid, raw = original(sealed.access, proofs, "BRONZE_INTEGRATION_REPORT.json")
     report = json.loads(raw)
