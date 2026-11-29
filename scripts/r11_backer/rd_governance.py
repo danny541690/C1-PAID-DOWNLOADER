@@ -3,7 +3,7 @@
 import json
 from datetime import datetime
 
-from . import rd_series
+from . import rd_contracts, rd_series
 from .final_readiness_v2 import original, private_path
 from .full_release_evidence import CAMPAIGN, INDEX_SHA, TASK_ID, WORKFLOW
 from .integration_pilot import digest, encode
@@ -138,8 +138,11 @@ def series_approval(sealed, github, folder, principal, commit):
     directory = private_path(sealed.access, root, f"{run['id']}_{run['run_attempt']}")
     proof = document(sealed, directory, SERIES_REPORT, value["qualification_report"])
     source = document(sealed, root, rd_series.SOURCE, value["source"])
+    options = document(sealed, root, rd_contracts.OPTION_EVIDENCE, value["options"])
+    option_witness = rd_contracts.option_witness(options, value["options"])
     require(proof["state"] == "READY_FOR_RD_INDEX_RESUME" and proof["spec_sha256"] == SPEC_SHA and
             proof["run_id"] == run["id"] and proof["commit"] == commit and proof["tests"] >= 5 and
-            not proof["paid_api_requests"] and proof["source"] == value["source"] and proof["index_ids"] == list(rd_series.SERIES) and
+            not proof["paid_api_requests"] and proof["source"] == value["source"] and proof["options"] == value["options"] and
+            proof["index_ids"] == list(rd_series.SERIES) and
             source["dataset"] == rd_series.DATASET and source["index_ids"] == list(rd_series.SERIES), "RD_INDEX_QUALIFICATION_EVIDENCE")
-    return value | {"file_id": fid, "sha256": digest(raw)}
+    return value | {"file_id": fid, "sha256": digest(raw), "option_witness": option_witness}

@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from scripts.r11_backer import bronze_capture, executable_manifest_v26 as manifest, rc_schedule, rd_repairs, rd_series
+from scripts.r11_backer import bronze_capture, bulk_manifest, executable_manifest_v26 as manifest, rc_schedule, rd_contracts, rd_repairs, rd_series
 from scripts.r11_backer.integration_pilot import encode
 from scripts.r11_backer.release_rehearsal import RehearsalError
 
@@ -94,3 +94,22 @@ class NativeIndexRevisionTests(unittest.TestCase):
             self.assertTrue(rd_repairs.staged_original_matches(candidate, witnesses))
         with patch("scripts.r11_backer.rd_contracts.adjust", return_value=[{"parameters": query | {"end_date": "2000-01-02"}}]):
             self.assertFalse(rd_repairs.staged_original_matches(candidate, witnesses))
+
+    def test_options_repair_has_distinct_circuit_and_bounded_full_coverage(self):
+        template = self.row["normal"][0]
+        plan = template | {"dataset": rd_contracts.OPTIONS, "raw_limit": 8 * 1024**2, "lane": "B08",
+                           "contract": template["contract"] | {"dataset": rd_contracts.OPTIONS, "identity_field": "futures_id"}}
+        query = {"dataset": rd_contracts.OPTIONS, "data_id": "TXO", "start_date": "2013-12-02", "end_date": "2016-12-01"}
+        parent = manifest.item_from(plan, query, STAMP)
+        witness = SOURCE | {"dataset": rd_contracts.OPTIONS, "revision": rd_contracts.OPTION_REPAIR}
+        children = rd_contracts.adjust(parent, {rd_contracts.OPTIONS: witness}, repair={"request_id": parent["request_id"]})
+        self.assertEqual(19, len(children))
+        self.assertEqual([(x["start"], x["end"]) for x in children], list(rd_contracts.split_dates(parent["start"], parent["end"], 60)))
+        self.assertEqual({bulk_manifest.MAX_RAW}, {x["raw_limit"] for x in children})
+        self.assertEqual({bulk_manifest.RD_OPTIONS_VERSION}, {x["source_version"] for x in children})
+        self.assertNotEqual(rd_contracts.circuit_key(parent), rd_contracts.circuit_key(children[0]))
+        states = {child["task_id"]: {"status": bronze_capture.VERIFIED} for child in children}
+        acted, fixed = rd_contracts.completed_repairs({"items": children}, states)
+        self.assertEqual(([parent["request_id"]], [parent["request_id"]]), (acted, fixed))
+        states[children[-1]["task_id"]]["status"] = "REPAIR"
+        self.assertEqual(([parent["request_id"]], []), rd_contracts.completed_repairs({"items": children}, states))

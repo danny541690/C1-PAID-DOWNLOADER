@@ -406,6 +406,8 @@ class Runtime:
                         return {"state": "WAIT_RD_STREAM_CANARY", "stage": phase}
                     if witness:
                         self._rd_profile[1][rd_contracts.BALANCE] = witness
+                if series := self.rd.get("series"):
+                    self._rd_profile[1][rd_contracts.OPTIONS] = series["option_witness"]
             rec, current, batch, store, deferred = self.new_batch(rec, current, capacity)
             if batch is None:
                 return {"state": deferred or "COMPLETE", "stage": phase}
@@ -531,7 +533,10 @@ class Runtime:
                 fixed_states = Counter(parent_states[parent] for parent in fixed)
                 open_child_failures = Counter(record["state"]["tasks"][item["task_id"]]["status"] for item in batch["items"]
                     if item.get("rd_repair_parent") and record["state"]["tasks"][item["task_id"]]["status"] in {"REPAIR", "BLOCKED"})
+                option_acted = {item["rd_repair_parent"]["request_id"] for item in batch["items"] if item.get("rd_repair_parent") and
+                                item.get("rd_contract", {}).get("revision") == rd_contracts.OPTION_REPAIR}
                 result["rd_repair"] = {"acted": acted, "fixed": fixed, "fixed_previous_states": dict(fixed_states),
+                                       "bounded_option_acted": sorted(option_acted & set(acted)),
                                        "open_child_failures": dict(open_child_failures),
                                        "circuit": record["state"].get("rd_circuit", {})}
                 value = result["rd_repair"] | {"batch": batch["batch_number"], "execution_sha256": digest(encode(record))}
@@ -632,6 +637,8 @@ class Runtime:
         if getattr(self, "rd", None) and (rd_result := summary.get("rd_repair")):
             next_control["rd_repairs_acted"] = sorted(set(control.get("rd_repairs_acted", [])) | set(rd_result["acted"]))
             next_control["rd_repairs_fixed"] = sorted(set(control.get("rd_repairs_fixed", [])) | set(rd_result["fixed"]))
+            if acted_options := rd_result.get("bounded_option_acted"):
+                next_control["rd_option_repairs_acted"] = sorted(set(control.get("rd_option_repairs_acted", [])) | set(acted_options))
             next_control["rd_circuit"] = rd_result["circuit"]
             for status, count in rd_result["open_child_failures"].items():
                 next_control["totals"][status] -= count

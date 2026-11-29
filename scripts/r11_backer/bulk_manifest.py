@@ -85,6 +85,7 @@ def adapt_rule(rule, mode, raw_limit, *, cap=MAX_RAW):
 
 RD_SOURCE_VERSION = "FinMind_v4_native_history_v26_rd1"
 RD_LARGE_VERSION = "FinMind_v4_native_history_v26_rd_balance_large"
+RD_OPTIONS_VERSION = "FinMind_v4_native_history_v26_rd_option_60d"
 RD_LARGE_RAW = 64 * 1024 * 1024
 
 
@@ -98,12 +99,15 @@ def compile_window(*, rule, mode, params, lane, venue, version, completeness, co
         require(rule.dataset == "TaiwanStockBalanceSheet" and mode == "MARKET_DAY" and max_pages == 1 and
                 not rule.page_field and raw_limit == RD_LARGE_RAW, "RD_LARGE_NATIVE_SCOPE")
     active = adapt_rule(rule, mode, raw_limit, cap=RD_LARGE_RAW if large else MAX_RAW)
-    if version in {RD_SOURCE_VERSION, RD_LARGE_VERSION}:
+    if version in {RD_SOURCE_VERSION, RD_LARGE_VERSION, RD_OPTIONS_VERSION}:
         from .rd_contracts import BOUND_DAY, OPTIONS
 
         require(mode == "MARKET_DAY" and rule.dataset in BOUND_DAY or mode == "ENTITY_RANGE" and rule.dataset == OPTIONS,
                 "RD_NATIVE_CONTRACT_SCOPE")
         active = replace(active, required_parameters=tuple(sorted(set(active.required_parameters) | {"end_date"})))
+        if version == RD_OPTIONS_VERSION:
+            require(rule.dataset == OPTIONS and mode == "ENTITY_RANGE" and raw_limit <= MAX_RAW,
+                    "RD_OPTIONS_SIZE_SCOPE")
     deferred = completeness.get("method") == "deferred_source_reconciliation"
     boundary_probe = deferred and completeness.get("planned_class") == "EXPLORATION"
     require(active.grain in ALLOWED_GRAINS and (re.fullmatch(r"B0[1-8]", lane) or boundary_probe and lane == "B09") and type(max_pages) is int and
@@ -116,6 +120,10 @@ def compile_window(*, rule, mode, params, lane, venue, version, completeness, co
     else:
         require(first is not None and (last is not None or mode == "MARKET_DAY"), "REQUEST_END_UNPROVEN")
         last = last or first
+    if version == RD_OPTIONS_VERSION:
+        from .rd_contracts import OPTION_REPAIR_DAYS
+
+        require((date.fromisoformat(last) - date.fromisoformat(first)).days < OPTION_REPAIR_DAYS, "RD_OPTIONS_RANGE_TOO_LONG")
     require(mode not in {"MARKET_DAY", "MARKET_RANGE"} or "data_id" not in params, "UNEXPECTED_MARKET_ENTITY_FILTER")
     require(mode != "EVENT_RANGE" or active.grain in {"event", "event_interval"}, "EVENT_FREQUENCY_REQUIRED")
     if active.identity_field and "data_id" not in params and mode in {"MARKET_DAY", "MARKET_RANGE"}:
@@ -123,7 +131,7 @@ def compile_window(*, rule, mode, params, lane, venue, version, completeness, co
         require(completeness.get("native_universe") == "FULL_RESPONSE_SCOPE", "MARKET_COMPLETENESS_SCOPE")
     method = completeness.get("method")
     require((method in {"expected_keys", "expected_multiset", "split_reconciliation", "confirmed_empty"} or
-             deferred and version in {"FinMind_v4_native_history_v26", RD_SOURCE_VERSION, RD_LARGE_VERSION} and
+             deferred and version in {"FinMind_v4_native_history_v26", RD_SOURCE_VERSION, RD_LARGE_VERSION, RD_OPTIONS_VERSION} and
              completeness.get("verifier") in {"PROVIDER_SPLIT", "OFFICIAL_EXPECTED_KEYS", "OFFICIAL_ROW_MULTISET"}) and
             evidence, "INDEPENDENT_WINDOW_EVIDENCE_REQUIRED")
     require(method != "confirmed_empty" or (active.grain in {"event", "event_interval"} and

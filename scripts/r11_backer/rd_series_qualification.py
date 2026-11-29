@@ -6,7 +6,7 @@ import os
 import unittest
 from zipfile import ZipFile
 
-from . import executable_manifest_v26 as manifest, rc_schedule, rd_governance as gov, rd_series
+from . import executable_manifest_v26 as manifest, rc_schedule, rd_contracts, rd_governance as gov, rd_series
 from .drive_pilot import token
 from .drive_retry import recovery_policy
 from .final_readiness_v2 import original, private_path
@@ -28,6 +28,10 @@ def qualify():
     source_id, source_raw = original(access, root, rd_series.SOURCE)
     evidence = json.loads(source_raw)
     source = {"file_id": source_id, "sha256": digest(source_raw)}
+    option_id, option_raw = original(access, root, rd_contracts.OPTION_EVIDENCE)
+    options = {"file_id": option_id, "sha256": digest(option_raw)}
+    option_evidence = json.loads(option_raw)
+    rd_contracts.option_witness(option_evidence, options)
     require(evidence["dataset"] == rd_series.DATASET and evidence["index_ids"] == list(rd_series.SERIES), "RD_INDEX_DOCUMENT_SCOPE")
     archive_id, archive = original(access, root, evidence["sources_archive"]["name"])
     require(archive_id == evidence["sources_archive"]["file_id"] and digest(archive) == evidence["sources_archive"]["sha256"],
@@ -57,7 +61,7 @@ def qualify():
     jobs = list(GitHub().pages(f"/actions/runs/{run}/attempts/{attempt}/jobs", "jobs"))
     report = {"state": "READY_FOR_RD_INDEX_RESUME", "run_id": run, "attempt": attempt, "commit": checkout_sha(),
               "task_id": gov.TASK_ID, "spec_sha256": gov.SPEC_SHA, "tests": tests.testsRun + 1, "paid_api_requests": 0,
-              "index_ids": list(rd_series.SERIES), "source": source, "sealed_manifest_sha256": gov.INDEX_SHA,
+              "index_ids": list(rd_series.SERIES), "source": source, "options": options, "sealed_manifest_sha256": gov.INDEX_SHA,
               "qualified_replacement": final["index_series_revision"], "windows": [row["parameters"] for row in a + b],
               "job_ids": [job["id"] for job in jobs]}
     write_json(destination, gov.SERIES_REPORT, report, access)

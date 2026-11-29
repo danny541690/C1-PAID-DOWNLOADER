@@ -21,12 +21,15 @@ def reconcile(runtime, control, selected, witnesses, *, target):
         require(extra["master"] == stream["master"] and extra["spec_sha256"] == gov.SPEC_SHA, "RD_STREAM_ROSTER_BINDING")
         rows = list({r["item"]["request_id"]: r for r in [*rows, *extra["repairs"]]}.values())
     require(len({row["item"]["request_id"] for row in rows}) == len(rows), "RD_ROSTER_DUPLICATE_PARENT")
-    checked = set(control.get("rd_repairs_acted", []))
+    new_option_witness = witnesses.get(rd_contracts.OPTIONS, {})
+    reopen = (set(new_option_witness.get("reopen_parent_ids", [])) - set(control.get("rd_option_repairs_acted", [])) -
+              set(control.get("rd_repairs_fixed", [])))
+    checked = set(control.get("rd_repairs_acted", [])) - reopen
     candidates = [r for r in rows if r["item"]["request_id"] not in checked and r["item"]["dataset"] in witnesses
                   and r["incident"]["code"] in rd_contracts.DETERMINISTIC | {"RD_DATASET_CONTRACT_ISOLATED"}]
-    candidates.sort(key=lambda row: not staged_original_matches(row, witnesses))
+    candidates.sort(key=lambda row: (not staged_original_matches(row, witnesses), row["item"]["request_id"] not in reopen))
     repaired, parents = [], 0
-    budget = max(8, target // 20)
+    budget = max(20 if new_option_witness.get("revision") == rd_contracts.OPTION_REPAIR else 8, target // 20)
     seen = {row["request_id"] for row in selected}
     if len(selected) >= 1024:
         return [], not candidates

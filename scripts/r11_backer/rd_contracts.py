@@ -16,6 +16,21 @@ BOUND_DAY = frozenset({FIXED, ASSET_OPTION, BALANCE})
 DETERMINISTIC = frozenset({"NATIVE_RESPONSE_LIMIT", "NATIVE_ENCODED_RESPONSE_LIMIT", "BRONZE_WRONG_RESPONSE_PERIOD",
                            "RD_RESPONSE_OUTSIDE_REVISED_WINDOW"})
 RANGE_DAYS = 180
+OPTION_REPAIR_DAYS = 60
+OPTION_REPAIR = "ENTITY_RANGE_60_DAYS_BOUNDED"
+OPTION_EVIDENCE = "RD_OPTIONS_RANGE_REPAIR.json"
+
+
+def option_witness(document, reference):
+    failures = document["source_failures"]
+    parents = document["reopen_parent_ids"]
+    require(document["dataset"] == OPTIONS and document["revision"] == OPTION_REPAIR and
+            document["verified_native_shape"].get("http_verified") is True and len(failures) >= 2 and
+            len({event["request_id"] for event in failures}) == len(failures) and
+            all(event["reason"] == "NATIVE_RESPONSE_LIMIT" and event["raw_limit"] == 8 * 1024**2 and
+                event["query"]["dataset"] == OPTIONS and event["query"].get("data_id") == "TXO" for event in failures) and
+            parents and {event["parent_request_id"] for event in failures} <= set(parents), "RD_OPTIONS_EVIDENCE")
+    return reference | {"dataset": OPTIONS, "revision": OPTION_REPAIR, "reopen_parent_ids": parents}
 
 
 def circuit_key(item):
@@ -46,11 +61,14 @@ def revised(item, params, witness, *, repair=None):
     provenance = {"witness_file_id": witness["file_id"], "witness_sha256": witness["sha256"],
                   "dataset": dataset, "revision": witness["revision"], "parent_request_id": item["request_id"]}
     large = witness["revision"] == "MARKET_DAY_LARGE_STREAM"
+    narrowed = witness["revision"] == OPTION_REPAIR
+    version = bulk_manifest.RD_LARGE_VERSION if large else bulk_manifest.RD_OPTIONS_VERSION if narrowed else bulk_manifest.RD_SOURCE_VERSION
+    limit = bulk_manifest.RD_LARGE_RAW if large else bulk_manifest.MAX_RAW if narrowed else item["raw_limit"]
     change = bulk_manifest.compile_window(rule=rule, mode=item["mode"], params=params, lane=item["lane"],
-              venue=item["market"], version=bulk_manifest.RD_LARGE_VERSION if large else bulk_manifest.RD_SOURCE_VERSION,
+              venue=item["market"], version=version,
               completeness=item["completeness"],
               coverage=item["coverage"]["native_observations"], evidence=item["evidence"] | {"rd_contract": provenance},
-              raw_limit=bulk_manifest.RD_LARGE_RAW if large else item["raw_limit"], max_pages=item["max_pages"], capture=item["capture_at"],
+              raw_limit=limit, max_pages=item["max_pages"], capture=item["capture_at"],
               legacy_query=item.get("legacy_query_key"))
     return change | {"rd_parent_request_id": item["request_id"], "rd_contract": provenance} | ({"rd_repair_parent": repair} if repair else {})
 
@@ -71,9 +89,10 @@ def adjust(item, witnesses, *, repair=None):
         return [item]
     if witness["revision"] in {"MARKET_DAY_EXPLICIT", "MARKET_DAY_LARGE_STREAM"} and item["mode"] == "MARKET_DAY" and "end_date" not in params:
         return [revised(item, params | {"end_date": params["start_date"]}, witness, repair=repair)]
-    if witness["revision"] == "ENTITY_RANGE_180_DAYS" and item["mode"] == "ENTITY_RANGE":
-        parts = list(split_dates(params["start_date"], params["end_date"]))
-        if len(parts) > 1:
+    if witness["revision"] in {"ENTITY_RANGE_180_DAYS", OPTION_REPAIR} and item["mode"] == "ENTITY_RANGE":
+        narrowed = witness["revision"] == OPTION_REPAIR
+        parts = list(split_dates(params["start_date"], params["end_date"], OPTION_REPAIR_DAYS if narrowed else RANGE_DAYS))
+        if narrowed or len(parts) > 1:
             return [revised(item, params | {"start_date": first, "end_date": last}, witness, repair=repair) |
                     {"rd_fragment": {"index": n, "total": len(parts), "parent_start": params["start_date"],
                                      "parent_end": params["end_date"]}} for n, (first, last) in enumerate(parts)]
