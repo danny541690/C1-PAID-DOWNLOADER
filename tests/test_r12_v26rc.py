@@ -2,6 +2,8 @@
 
 from email.message import Message
 import json
+from itertools import count
+from time import time
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
@@ -9,8 +11,11 @@ from urllib.error import HTTPError, URLError
 
 from scripts.r11_backer import bronze_dispatch, bulk_batch, rc_governance, rc_ledgers, rc_pipeline, rc_schedule
 from scripts.r11_backer.bronze_capture import POLICY, VERIFIED
+from scripts.r11_backer.bulk_manifest import compile_window
 from scripts.r11_backer.drive_retry import RetryDue, recovery_policy, retry_read, transient
 from scripts.r11_backer.integration_pilot import digest, encode
+from scripts.r11_backer.v2_registry import NativeContract
+from scripts.r11_backer.v26_capacity import CapacityGuard
 from tests.test_r12_v26r_release import Memory
 from tests.test_r12_v26rb_bronze import ROW, make_page, window
 
@@ -120,3 +125,63 @@ class RecoveryTests(TestCase):
         self.assertEqual(rc_pipeline.due({"retry_after": 40, "rc_retry_at": 60, "pending": {"lease_until": 55}}), 60)
         self.assertEqual(rc_schedule.batch_target(512, warnings=True), 256)
         self.assertEqual(rc_schedule.batch_target(1024, saturated=True), 1024)
+
+    def test_real_pipeline_reconciles_all_eight_fixture_lanes_and_repair(self):
+        base = window()
+        rule = NativeContract(**base["native_contract"])
+        items = []
+        for number, lane in enumerate(rc_schedule.LANES + ("B01",), 1):
+            params = base["parameters"] | {"data_id": str(3000 + number)}
+            item = compile_window(rule=rule, mode=base["mode"], params=params, lane=lane, venue=base["market"],
+                                  version=base["source_version"], completeness=base["completeness"],
+                                  evidence=base["evidence"], coverage=[], raw_limit=base["raw_limit"], max_pages=1)
+            if number == 9:
+                item |= {"rc_prior_repair": {"error_id": "old-failure"}, "legacy_repair": True}
+            items.append(item | {"destination": "isolated-destination", "destination_ids": [f"destination-{number}"]})
+        batch = {"items": items, "index_sha256": "f" * 64, "capture_policy": POLICY, "created_at": int(time()),
+                 "stage": "isolated-stage", "schema_version": items[0]["schema_version"]}
+        state = bulk_batch.initial(batch)
+        journal = Memory({"sequence": 0, "previous": None, "next_id": "1", "state": state})
+        ids = count()
+        journal.new_ids = lambda amount: [f"staging-{next(ids)}" for _ in range(amount)]
+        book = {"time_ms": int(time() * 1000), "paused": 0, "auth_hold": False, "events": []}
+        broker = SimpleNamespace(book=book, clock=lambda: int(time() * 1000),
+            plan=lambda eligible: {"lane_allocations": {key: 1 for key in eligible}, "as_of_ms": int(time() * 1000)})
+        submitted = {}
+        stored = {}
+
+        def payload(params, _limit, *, identifier, lane):
+            self.assertNotIn(identifier, submitted)
+            submitted[identifier] = lane
+            raw = encode({"status": 200, "data": [ROW | {"stock_id": params["data_id"]}]})
+            return {"raw_sha256": digest(raw), "elapsed_seconds": .01}, (raw, "identity")
+
+        def store(_parent, _name, _mime, _access, packed, *, create, file_id):
+            self.assertTrue(create)
+            if file_id in stored:
+                self.assertEqual(stored[file_id], packed)
+            stored[file_id] = packed
+            return file_id
+
+        def blob(file_id, _item, _access):
+            import gzip
+
+            packed = stored[file_id]
+            return gzip.decompress(packed), packed
+
+        transport = SimpleNamespace(broker=broker, fetch=payload)
+        with (patch("scripts.r11_backer.bulk_batch.ensure", side_effect=store),
+              patch("scripts.r11_backer.bulk_batch.read_blob", side_effect=blob),
+              patch("scripts.r11_backer.bulk_batch.read_stage", side_effect=lambda _batch, item, pending, access: blob(
+                  pending["id"], item, access)),
+              patch("scripts.r11_backer.bronze_ledgers.ensure", side_effect=store)):
+            done = rc_pipeline.dispatch(batch, journal.record, journal, "isolated", 15, transport,
+                                        CapacityGuard(lambda: {"available_bytes": 100 * 1024**3}),
+                                        lambda item, _access, **_: item["destination"], seconds=2)
+        verified = {key: row["receipt"] for key, row in done["state"]["tasks"].items() if row["status"] == VERIFIED}
+        self.assertEqual(len(verified), 9)
+        self.assertEqual(set(submitted.values()), set(rc_schedule.LANES) | {"B09"})
+        self.assertEqual(len(stored), 18)
+        artifacts, ids = rc_ledgers.rows_for(batch, done, {"receipts": verified})
+        self.assertEqual(len(ids["receipt_ids"]), len(ids["reservation_ids"]))
+        self.assertEqual(len(artifacts["B09_ERROR_LEDGER.json"]["errors"]), 1)
