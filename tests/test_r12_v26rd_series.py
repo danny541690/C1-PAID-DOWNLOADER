@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from scripts.r11_backer import bronze_capture, executable_manifest_v26 as manifest, rc_schedule, rd_series
+from scripts.r11_backer import bronze_capture, executable_manifest_v26 as manifest, rc_schedule, rd_repairs, rd_series
 from scripts.r11_backer.integration_pilot import encode
 from scripts.r11_backer.release_rehearsal import RehearsalError
 
@@ -85,3 +85,12 @@ class NativeIndexRevisionTests(unittest.TestCase):
         mixed = encode({"status": 200, "data": [correct, correct | {"stock_id": "TPEx"}]})
         with self.assertRaisesRegex(RehearsalError, "BRONZE_WRONG_RESPONSE_ENTITY"):
             bronze_capture.page_response(item, query, mixed)
+
+    def test_only_an_exact_revised_query_gets_staged_original_priority(self):
+        candidate = {"item": {"dataset": "Report"}}
+        query = {"dataset": "Report", "start_date": "2000-01-01", "end_date": "2000-01-01"}
+        witnesses = {"Report": {"reusable_capture": {"query": query}}}
+        with patch("scripts.r11_backer.rd_contracts.adjust", return_value=[{"parameters": query}]):
+            self.assertTrue(rd_repairs.staged_original_matches(candidate, witnesses))
+        with patch("scripts.r11_backer.rd_contracts.adjust", return_value=[{"parameters": query | {"end_date": "2000-01-02"}}]):
+            self.assertFalse(rd_repairs.staged_original_matches(candidate, witnesses))

@@ -4,6 +4,14 @@ from . import rd_contracts, rd_governance as gov
 from .release_rehearsal import require
 
 
+def staged_original_matches(row, witnesses):
+    item = row["item"]
+    witness = witnesses[item["dataset"]].get("reusable_capture")
+    if not witness:
+        return False
+    return any(child["parameters"] == witness["query"] for child in rd_contracts.adjust(item, witnesses))
+
+
 def reconcile(runtime, control, selected, witnesses, *, target):
     roster = gov.document(runtime.sealed, runtime.rd["evidence_folder_id"], gov.REPAIRS, runtime.rd["repair_roster"])
     require(roster["spec_sha256"] == gov.SPEC_SHA and roster["master"] == runtime.rd["master"], "RD_ROSTER_MASTER_BINDING")
@@ -16,6 +24,7 @@ def reconcile(runtime, control, selected, witnesses, *, target):
     checked = set(control.get("rd_repairs_acted", []))
     candidates = [r for r in rows if r["item"]["request_id"] not in checked and r["item"]["dataset"] in witnesses
                   and r["incident"]["code"] in rd_contracts.DETERMINISTIC | {"RD_DATASET_CONTRACT_ISOLATED"}]
+    candidates.sort(key=lambda row: not staged_original_matches(row, witnesses))
     repaired, parents = [], 0
     budget = max(8, target // 20)
     seen = {row["request_id"] for row in selected}
