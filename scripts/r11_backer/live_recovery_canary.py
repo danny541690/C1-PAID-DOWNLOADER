@@ -31,8 +31,32 @@ def require(condition, label):
 
 
 def write_json(parent, name, value, access):
-    file_id = ensure(parent, name, "application/json", access, encode(value), create=True)
-    require(read_json_file(parent, name, access) == value, "LEDGER_READBACK")
+    from .drive_retry import rc_policy, recovery_policy, retry_read
+
+    if rc_policy() != "shared":
+        file_id = ensure(parent, name, "application/json", access, encode(value), create=True)
+        require(read_json_file(parent, name, access) == value, "LEDGER_READBACK")
+        return file_id
+
+    # The single controller owns immutable ledger names. Resolve an existing
+    # object first; reserve an ID once so an uncertain POST can only retry
+    # that same object, never blindly create a second file.
+    existing = find(parent, name, access)
+    if existing is not None:
+        file_id = ensure(parent, name, "application/json", access, create=False)
+    else:
+        ids = read_json(f"{BASE}/files/generateIds?count=1&space=drive", access)["ids"]
+        require(len(ids) == 1, "LEDGER_RESERVED_ID")
+        fixed = ids[0]
+
+        def create():
+            with recovery_policy(deferred=True):
+                return ensure(parent, name, "application/json", access, encode(value),
+                              create=True, file_id=fixed, lookup=False)
+
+        file_id = retry_read(create, "DRIVE_IMMUTABLE_LEDGER_CREATE")
+    verify_private_folder(file_id, access)
+    require(json.loads(read_private_file(file_id, access)) == value, "LEDGER_READBACK")
     return file_id
 
 
