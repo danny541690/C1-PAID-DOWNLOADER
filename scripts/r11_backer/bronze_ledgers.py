@@ -2,6 +2,7 @@
 
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from datetime import datetime
 from http.client import IncompleteRead
 from time import time
@@ -212,11 +213,19 @@ def summarize(batch, execution, folder, request_index, access, *, master_sequenc
     refs = {}
     # Independent immutable per-request index entries support recovery and cross-mode reuse.
     work = [(item, receipts[item["request_id"]]) for item in batch["items"] if item["request_id"] in receipts]
+    # ContextVars do not propagate automatically to executor threads.
+    # Each job needs its own copy of the controller recovery policy.
     with ThreadPoolExecutor(max_workers=8) as pool:
-        list(pool.map(lambda pair: remember(request_index, *pair, access), work))
-        files = pool.map(lambda entry: write_json(folder, entry[0], binding | entry[1], access), artifacts.items())
-        for (name, value), file_id in zip(artifacts.items(), files, strict=True):
-            refs[name] = {"file_id": file_id, "sha256": digest(encode(binding | value))}
+        index_jobs = [pool.submit(copy_context().run, remember, request_index, *pair, access)
+                      for pair in work]
+        for job in index_jobs:
+            job.result()
+        artifact_jobs = {name: pool.submit(copy_context().run, write_json, folder, name,
+                                            binding | value, access)
+                         for name, value in artifacts.items()}
+        for name, value in artifacts.items():
+            refs[name] = {"file_id": artifact_jobs[name].result(),
+                          "sha256": digest(encode(binding | value))}
     return {"states": dict(Counter(row["status"] for row in rows.values())), "receipts": receipts, "reused_count": reused,
             "b09_records": len(repairs), "quality_findings": len(quality), "quality_pending": len(receipts),
             "empty_unclassified": sum(row["coverage_status"] == "EMPTY_UNCLASSIFIED" for row in coverage.values()),
