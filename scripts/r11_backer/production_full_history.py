@@ -202,8 +202,8 @@ class Runtime:
         return observed_drive(self.access)
 
     @contextmanager
-    def transport(self, batch):
-        broker = quota.AccountBroker(self.account(), f"{self.run}:{self.attempt}:{CAMPAIGN}")
+    def transport(self, batch, *, account_view=None):
+        broker = quota.AccountBroker(self.account(), f"{self.run}:{self.attempt}:{CAMPAIGN}", current_view=account_view)
         broker.acquire()
         try:
             if self.isolation:
@@ -257,7 +257,8 @@ class Runtime:
                     "v26_cursor": {offset: start}, "v26_next_cursor": {offset: start + len(selected)},
                     "v26_exhausted": start + len(selected) >= len(records), "v26_overlap_holds": []}
             else:
-                limit = 1 if not control["first_receipt_verified"] or self.isolation else control.get("active_batch_target", self.step_limit)
+                limit = 1 if not control["first_receipt_verified"] or self.isolation else min(
+                    control.get("active_batch_target", self.step_limit), manifest.BATCH_LIMIT)
                 capture = datetime.now(SNAPSHOT_ZONE).isoformat()
                 batch = prepare_native_segment(index, self.sealed.read, batch_store, self.access, staging,
                        resolve_destination=self.resolve_destination, cursor=control["cursors"][queue], limit=limit,
@@ -342,10 +343,10 @@ class Runtime:
         if self.rc:
             if all(task["status"] in bronze_ledgers.TERMINAL for task in row["state"]["tasks"].values()):
                 return {"state": "BATCH_READY_FOR_MASTER", "states": count_status(row["state"])}
-            _, prior, _ = quota.open_book(self.account())
-            with self.transport(batch) as transport:
+            prior = quota.open_book(self.account())
+            with self.transport(batch, account_view=prior) as transport:
                 advanced = rc_pipeline.dispatch(batch, row, store, self.access, self.run, transport, capacity,
-                    self.resolve_destination, prior_book=prior)
+                    self.resolve_destination, prior_book=prior[1])
             return {"state": "BATCH_CHECKPOINTED", "queue": batch["queue"], "batch_number": current["batch_number"],
                     "states": count_status(advanced["state"]), "rc_metrics": advanced["state"]["rc_run_metrics"][str(self.run)],
                     "checkpoint_sequence": advanced["sequence"], "capacity": advanced["state"].get("capacity_guard")}
@@ -606,7 +607,7 @@ def live_runtime(access, sealed, release_file, phase):
             os.environ.get("GITHUB_REPOSITORY") == "danny541690/C1-PAID-DOWNLOADER" and
             os.environ.get("R12R_WORKFLOW_INVOKE") == WORKFLOW, "V26R_OFFICIAL_WORKFLOW_REQUIRED")
     active_id = os.environ.get("R12R_ACTIVE_RELEASE_FILE_ID")
-    rc = os.environ.get("R12R_DEPLOY_REF") == rc_governance.TAG
+    rc = os.environ.get("R12R_DEPLOY_REF") in {rc_governance.INITIAL_TAG, rc_governance.TAG}
     authorized = rc_governance.verify_deployment(sealed, release_file, active_id, phase) if rc else approval(sealed, release_file, active_id)
     rb_governance.verify_release(sealed, authorized, WORKFLOW)
     if not rc and phase in {"admission", "launch"}:
@@ -624,12 +625,14 @@ def live_runtime(access, sealed, release_file, phase):
             master.initialize({"legacy_master": {"folder_id": master_root, "sequence": current["sequence"],
                                                    "sha256": authorized["master_sha256"]}, "totals": current["state"]["totals"]})
         parent = here(f"RELEASE_{release_file}", campaign, access, create=phase == "launch")
+        if rc and phase == "admission" and (patch := authorized["rc"]["maintenance"]):
+            rc_governance.anchored(master, patch["master"])
     bronze = private_path(access, ROOT, "20_BRONZE")
     return Runtime(access, sealed, authorized, parent, master, bronze, legacy_master=old_master)
 
 
 def run_cli(args):
-    if os.environ.get("R12R_DEPLOY_REF") == rc_governance.TAG:
+    if os.environ.get("R12R_DEPLOY_REF") in {rc_governance.INITIAL_TAG, rc_governance.TAG}:
         with recovery_policy():
             return run_controller(args)
     return run_controller(args)

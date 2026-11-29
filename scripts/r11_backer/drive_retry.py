@@ -6,6 +6,7 @@ from http.client import IncompleteRead
 from random import uniform
 import re
 from socket import EAI_AGAIN, gaierror
+from ssl import SSLEOFError
 from time import sleep, time
 from urllib.error import HTTPError, URLError
 
@@ -90,7 +91,7 @@ def transient(error):
         return transient(reason)
     if isinstance(error, gaierror):
         return error.errno == EAI_AGAIN
-    return isinstance(error, (TimeoutError, ConnectionError, IncompleteRead))
+    return isinstance(error, (TimeoutError, ConnectionError, IncompleteRead, SSLEOFError))
 
 
 def error_class(error):

@@ -52,6 +52,8 @@ def publish(runtime):
         batch, store = runtime.active_batch(control)
         active = store.head() if batch else None
         value["release_amendment"] = {k: current_rc[k] for k in ("file_id", "sha256", "qualification_run")}
+        if maintenance := current_rc.get("maintenance"):
+            value["release_maintenance"] = {k: maintenance[k] for k in ("file_id", "sha256", "qualification_run")}
         value["active_download"] = None if active is None else {
             "batch": batch["batch_number"], "checkpoint": active["sequence"], "sha256": digest(encode(active)),
             "states": count_status(active["state"]), "run_metrics": active["state"].get("rc_run_metrics", {}).get(str(runtime.run))}

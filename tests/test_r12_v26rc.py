@@ -9,7 +9,7 @@ from unittest import TestCase
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
-from scripts.r11_backer import bronze_dispatch, bulk_batch, rc_governance, rc_ledgers, rc_pipeline, rc_schedule
+from scripts.r11_backer import autonomous_quota as quota, bronze_dispatch, bulk_batch, rc_governance, rc_ledgers, rc_pipeline, rc_schedule
 from scripts.r11_backer.bronze_capture import POLICY, VERIFIED
 from scripts.r11_backer.bulk_manifest import compile_window
 from scripts.r11_backer.drive_retry import RetryDue, recovery_policy, retry_read, transient
@@ -62,6 +62,17 @@ class RetryTests(TestCase):
         result = rc_pipeline.after_failure(item, prior | {"pending": retry, "attempts": 1},
             {"event": "HTTP_ATTEMPT", "message": "HTTP_429", "retryable": True, "retry_after_header": "125"}, 30, 300)
         self.assertEqual(result["retry_after"], 300)
+
+    def test_cached_account_read_cannot_replace_a_later_writer(self):
+        state = quota.checkpoint(quota.initial(1000, policy_evidence="policy"))
+        journal = Memory({"sequence": 0, "previous": None, "next_id": "1", "state": state})
+        before = quota.open_book(journal)
+        current = quota.AccountBroker(journal, "writer", clock=lambda: 1001)
+        current.acquire()
+        stale = quota.AccountBroker(journal, "other", clock=lambda: 1002, current_view=before)
+        with self.assertRaisesRegex(quota.Deferred, "B00_LOST_CAS"):
+            stale.acquire()
+        self.assertEqual(quota.open_book(journal)[1]["lease"]["owner"], "writer")
 
 
 class RecoveryTests(TestCase):

@@ -13,6 +13,7 @@ from . import autonomous_quota as quota, bronze_dispatch, bulk_batch, drive_pilo
 from .archive import compress_original
 from .cross_run_ledger import DriveJournal
 from .drive_retry import recovery_policy
+from . import executable_manifest_v26 as manifest
 from .final_readiness_v2 import original, private_path
 from .full_release_evidence import Sealed, checkout_sha
 from .integration_pilot import digest, encode
@@ -59,6 +60,9 @@ def qualify():
     spec = rc.spec_folder(sealed)
     anchor = rc.baseline(sealed, spec)
     root = private_path(access, spec, f"{run}_{attempt}", create=True)
+    if os.environ.get("R12R_DEPLOY_REF") == rc.TAG:
+        qualify_maintenance(sealed, root, anchor, run, attempt, outcome.testsRun)
+        return
     prior, _ = management(access, create=False)
     campaign = private_path(access, prior, rc.CAMPAIGN)
     live_master = DriveJournal(private_path(access, campaign, "B00_MASTER"), access)
@@ -128,6 +132,32 @@ def qualify():
     write_json(root, rc.REPORT, report, access)
     print(json.dumps({"report_sha256": digest(encode(report)), "tests": report["tested_count"],
                       "recovered_originals": len(receipts), "paid_requests": 0, "lanes": dict(lanes)}, sort_keys=True))
+
+
+def qualify_maintenance(sealed, root, anchor, run, attempt, tested_count):
+    access = sealed.access
+    previous = DriveJournal(anchor["master"]["folder_id"], access)
+    rc.anchored(previous, anchor["master"])
+    current = previous.head()
+    require(current and current["sequence"] >= anchor["master"]["sequence"], "RC_MAINTENANCE_MASTER_CHAIN")
+    control = current["state"]["full_history_v26"]
+    require(control["campaign"] == rc.CAMPAIGN and control["manifest_sha256"] == rc.INDEX_SHA, "RC_MAINTENANCE_CAMPAIGN")
+    origin = manifest.origin(sealed.index, "exploration")
+    rows, cursor, exhausted, holds = manifest.render(
+        sealed.index, sealed.read, origin, limit=manifest.BATCH_LIMIT, capture_at=sealed.index["as_of_taipei"])
+    require(exhausted and not holds and 0 < len(rows) == sealed.index["exploration_request_count"] and
+            len({row["request_id"] for row in rows}) == len(rows) and cursor != origin,
+            "RC_MAINTENANCE_EXPLORATION_RENDER")
+    jobs = list(GitHub().pages(f"/actions/runs/{run}/attempts/{attempt}/jobs", "jobs"))
+    report = {"state": "READY_FOR_RC_MAINTENANCE", "task_id": rc.TASK_ID, "spec_sha256": rc.SPEC_SHA, "commit": checkout_sha(),
+              "run_id": run, "attempt": attempt, "jobs": [{"name": row["name"], "id": row["id"]} for row in jobs],
+              "tested_count": tested_count + 1, "paid_http_requests": 0,
+              "master_observed": {"sequence": current["sequence"], "sha256": digest(encode(current))},
+              "sealed_exploration_count": len(rows), "normal_batch_range": [rc_schedule.INITIAL_BATCH, rc_schedule.MAX_BATCH],
+              "legacy_renderer_batch_limit": manifest.BATCH_LIMIT}
+    write_json(root, rc.MAINTENANCE_REPORT, report, access)
+    print(json.dumps({"report_sha256": digest(encode(report)), "tested_count": report["tested_count"],
+                      "sealed_exploration_count": len(rows), "paid_requests": 0}, sort_keys=True))
 
 
 if __name__ == "__main__":

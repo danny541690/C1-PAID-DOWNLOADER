@@ -219,9 +219,9 @@ class Grant:
 
 
 class AccountBroker:
-    def __init__(self, journal, owner, clock=utc_ms):
+    def __init__(self, journal, owner, clock=utc_ms, *, current_view=None):
         self.journal, self.owner, self.clock = journal, owner, clock
-        self.record, self.book, self.base = open_book(journal)
+        self.record, self.book, self.base = current_view if current_view is not None else open_book(journal)
         self.lock = RLock()
         self.local_start = None
         self.used_grants = set()
