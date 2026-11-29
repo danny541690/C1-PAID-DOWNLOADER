@@ -158,6 +158,8 @@ class AccountBroker(quota.AccountBroker):
     def flush_due(self, *, force=False):
         with self.timed_lock():
             now = self.clock()
+            if self.tickets and not force:
+                return
             if not self.outcomes or not (force or len(self.outcomes) >= RESULT_BATCH or now - self.first_result >= RESULT_MAX_WAIT_MS):
                 return
             self.assert_writer(now)

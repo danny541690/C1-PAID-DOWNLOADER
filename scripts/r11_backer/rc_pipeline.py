@@ -1,7 +1,7 @@
 """Resume B00 work and overlap provider reads, Drive staging, and B10 acceptance."""
 
 from collections import Counter
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from http.client import IncompleteRead
 from time import monotonic, sleep, time
 from urllib.error import HTTPError
@@ -139,7 +139,7 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
     assigned = Counter()
     measurements = {stage: [] for stage in ("quota_and_api", "http", "compression", "drive_upload_readback", "acceptance", "checkpoint")}
     durable = isinstance(broker, rd_quota.AccountBroker)
-    waiting, deferrals = {}, 0
+    deferrals = 0
     reserve_after = 0
     items = {item["task_id"]: item for item in batch["items"]}
     record = recover_pending(batch, record, journal, access, int(time()), prior_book or broker.book, run)
@@ -166,6 +166,34 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
     def counts():
         return Counter(stage for stage, _, _ in pending_jobs.values())
 
+    def paced_worker(item, task, ticket):
+        while True:
+            result = worker("quota_and_api", item, task, ticket)
+            if result[1] or result[0][0]["event"] != "PERMIT_NOT_DUE":
+                return result
+            sleep(.025)
+
+    def complete(source_future, published):
+        try:
+            published.set_result(source_future.result())
+        except Exception as error:
+            published.set_exception(error)
+
+    def schedule_window(executor, slots):
+        for item, task, ticket, published in slots:
+            try:
+                while True:
+                    now_ms = broker.clock()
+                    due_ms = min(ticket.grant.deadline, broker.window_ready(ticket))
+                    earlier = any(other.grant.planned < ticket.grant.planned for other in tuple(broker.tickets.values()))
+                    if now_ms >= due_ms and (not earlier or now_ms > ticket.grant.deadline):
+                        break
+                    sleep(min(.05, max(.01, (due_ms - now_ms) / 1000)))
+                future = executor.submit(paced_worker, item, task, ticket)
+                future.add_done_callback(lambda finished, target=published: complete(finished, target))
+            except Exception as error:
+                published.set_exception(error)
+
     def persist(tasks, events, **extra):
         nonlocal record
         t0 = monotonic()
@@ -173,7 +201,7 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
         measurements["checkpoint"].append(monotonic() - t0)
 
     with ThreadPoolExecutor(max_workers=max_workers) as source, ThreadPoolExecutor(max_workers=UPLOAD_WORKERS) as uploads, \
-            ThreadPoolExecutor(max_workers=ACCEPT_WORKERS) as acceptance:
+            ThreadPoolExecutor(max_workers=ACCEPT_WORKERS) as acceptance, ThreadPoolExecutor(max_workers=1) as pacer:
         while True:
             now = int(time())
             if hasattr(broker, "renew_if_needed"):
@@ -185,18 +213,8 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
                 tasks.update(closures)
                 persist(tasks, events)
             running = counts()
-            busy = {key for _, key, _ in pending_jobs.values()} | set(waiting)
+            busy = {key for _, key, _ in pending_jobs.values()}
             stopping = monotonic() >= stop
-            if waiting:
-                key = min(waiting, key=lambda k: waiting[k].grant.planned)
-                ticket = waiting[key]
-                earlier = any(other.grant.planned < ticket.grant.planned for other in tuple(broker.tickets.values()))
-                if not earlier and (broker.window_ready(ticket) <= broker.clock() or ticket.grant.deadline < broker.clock()):
-                    waiting.pop(key)
-                    task = tasks[key] | {"pending": tasks[key]["pending"] | {"permit": ticket.evidence()}}
-                    job = source.submit(worker, "quota_and_api", items[key], task, ticket)
-                    pending_jobs[job] = ("quota_and_api", key, ticket)
-                    running["quota_and_api"] += 1
             for key, (data, source_info) in list(packed_due.items()):
                 task = tasks[key]
                 if key not in busy and task["status"] == "REQUESTING" and task.get("rc_retry_at", 0) <= now and running["drive_upload_readback"] < UPLOAD_WORKERS:
@@ -221,7 +239,7 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
                 running["acceptance"] += 1
                 busy.add(key)
             if (not stopping and not broker.book["auth_hold"] and broker.book["paused"] <= broker.clock() and
-                    (not durable or not waiting and not broker.tickets and broker.clock() >= reserve_after)):
+                    (not durable or not broker.tickets and broker.clock() >= reserve_after)):
                 if plan is None or broker.clock() - plan["as_of_ms"] >= REBALANCE_MS:
                     plan = broker.plan(rb.lane_plan(batch, tasks, now))
                 active_repair = sum(stage == "quota_and_api" and task["pending"]["lane"] == "B09"
@@ -274,6 +292,7 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
                                                   "pending": pending, "rc_retry_at": 0}
                     persist(tasks, events)
                     permissions = {}
+                    reserved = []
                     if durable:
                         try:
                             permissions = broker.reserve_window([tasks[item["task_id"]]["pending"] for item in chosen])
@@ -289,7 +308,9 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
                             pending = tasks[key]["pending"]
                             ticket = permissions.get(pending["grant_id"])
                             if ticket:
-                                waiting[key] = ticket
+                                published = Future()
+                                pending_jobs[published] = ("quota_and_api", key, ticket)
+                                reserved.append((item, tasks[key] | {"pending": pending | {"permit": ticket.evidence()}}, ticket, published))
                                 assigned[ticket.execution_lane] += 1
                             elif item["dataset"] in broker.book["denied"]:
                                 tasks[key] = before_claims[key] | {"status": "BLOCKED", "reason": "B00_PROVIDER_AUTHORIZATION_HOLD"}
@@ -302,10 +323,9 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
                             pending_jobs[job] = ("quota_and_api", key, None)
                     if durable and changed:
                         persist(tasks, events)
+                    if reserved:
+                        pacer.submit(schedule_window, source, reserved)
             if not pending_jobs:
-                if waiting:
-                    sleep(.15)
-                    continue
                 if stopping or all(task["status"] in bronze_ledgers.TERMINAL for task in tasks.values()):
                     break
                 scheduled = [due(task) for task in tasks.values() if task["status"] not in bronze_ledgers.TERMINAL and due(task) > now]
@@ -315,7 +335,7 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
                 if min(scheduled) <= int(time()):
                     record = recover_pending(batch, record, journal, access, int(time()), broker.book, run, except_keys=packed_due)
                 continue
-            completed, _ = wait(pending_jobs, timeout=.2 if waiting else 1, return_when=FIRST_COMPLETED)
+            completed, _ = wait(pending_jobs, timeout=1, return_when=FIRST_COMPLETED)
             if not completed:
                 continue
             while len(completed) < 8:
@@ -339,9 +359,6 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
                     continue
                 if stage == "quota_and_api":
                     outcome, data = response
-                    if outcome["event"] == "PERMIT_NOT_DUE":
-                        waiting[key] = source_info
-                        continue
                     if durable:
                         permit = source_info.evidence()
                         task = task | {"pending": task["pending"] | {"permit": permit}, "rd_execution": permit}

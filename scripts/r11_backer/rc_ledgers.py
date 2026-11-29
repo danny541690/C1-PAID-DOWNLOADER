@@ -78,6 +78,8 @@ def rows_for(batch, execution, result):
             ledger["execution"] = task.get("rd_execution")
             ledger["repair_parent"] = item.get("rd_repair_parent")
             ledger["revised_from_request"] = item.get("rd_parent_request_id")
+            if task.get("rd_capture_reuse"):
+                ledger["capture_reuse"] = task["rd_capture_reuse"]
         if lane in LANES:
             artifacts[f"{lane}_LEDGER.json"]["tasks"][key] = ledger
         else:
@@ -111,6 +113,10 @@ def rows_for(batch, execution, result):
                                                                  if event.get("permit", {}).get("execution_lane") == "B09"]
     artifacts["B10_ACCEPTANCE_LEDGER.json"] = {"receipts": acceptance}
     artifacts["COVERAGE_LEDGER.json"] = {"observations": coverage, "historical_denominator": None}
+    if "rd_policy" in batch:
+        artifacts["COVERAGE_REUSE_REPORT.json"] = {"exact_verified_capture_reuse":
+             {key: task["rd_capture_reuse"] for key, task in states.items() if task.get("rd_capture_reuse")},
+             "verified_broad_historical_coverage": None}
     return artifacts, {"task_ids": sorted(expected), "receipt_ids": sorted(receipt_ids), "file_ids": sorted(file_ids),
                        "reservation_ids": sorted(reservations), "error_ids": sorted(errors),
                        "recovered_staging": sorted(key for key, task in states.items() if task.get("recovered")),

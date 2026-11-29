@@ -341,13 +341,20 @@ class Runtime:
 
         def lookup(item):
             key = bronze_ledgers.query_key(item)
-            return bronze_ledgers.known_capture(request_index, item, self.access) or baseline["coverage"].get("sources", {}).get(key)
+            verified = bronze_ledgers.known_capture(request_index, item, self.access)
+            return verified or baseline["coverage"].get("sources", {}).get(key), bool(verified)
 
         with ThreadPoolExecutor(max_workers=8) as pool:
-            for item, receipt in zip(batch["items"], pool.map(lookup, batch["items"]), strict=True):
+            for item, (receipt, exact) in zip(batch["items"], pool.map(lookup, batch["items"]), strict=True):
                 value["tasks"][item["task_id"]]["ready_at"] = batch["created_at"]
                 if receipt:
                     value["tasks"][item["task_id"]] |= {"status": "REUSED", "receipt": receipt}
+                    if getattr(self, "rd", None) and exact:
+                        value["tasks"][item["task_id"]]["rd_capture_reuse"] = {
+                            "state": "COVERED_BY_EXISTING_CAPTURE", "scope": "EXACT_QUERY_CAPTURE",
+                            "request_id": item["request_id"], "existing_request_id": receipt["request_id"],
+                            "receipt_id": receipt["receipt_id"], "file_id": receipt["file_id"],
+                            "raw_sha256": receipt["proof"]["raw_sha"], "gzip_sha256": receipt["proof"]["packed_sha"]}
 
     def active_batch(self, control):
         active = control["active"]

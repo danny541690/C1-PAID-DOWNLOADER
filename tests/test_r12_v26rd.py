@@ -4,15 +4,17 @@ from collections import Counter
 from datetime import date, timedelta
 import gzip
 from io import BytesIO
-import json
-from types import SimpleNamespace
+from itertools import count
+from time import monotonic, time
 from unittest import TestCase
 from unittest.mock import patch
 from urllib.error import HTTPError
 
-from scripts.r11_backer import autonomous_quota as old, bronze_capture, bulk_manifest, rd_contracts, rd_governance, rd_lanes, rd_quota, rd_stream, rd_upload
+from scripts.r11_backer import autonomous_quota as old, bronze_capture, bulk_batch, bulk_manifest, rc_pipeline, rd_contracts, rd_governance, rd_lanes, rd_quota, rd_stream, rd_upload
 from scripts.r11_backer.integration_pilot import digest, encode
+from scripts.r11_backer.v25_account import FinMindTransport
 from scripts.r11_backer.v2_registry import NativeContract
+from scripts.r11_backer.v26_capacity import CapacityGuard
 from tests.test_r12_v26r_release import Memory
 
 
@@ -180,3 +182,44 @@ class MediaTests(TestCase):
             self.assertEqual(rd_upload.status(uri, "dummy", 1048576), 262144)
         with self.assertRaisesRegex(ValueError, "RD_DRIVE_SESSION_HOST"):
             rd_upload.check_uri("https://example.invalid/upload/drive/v3/files?upload_id=synthetic")
+
+    def test_same_dispatch_and_accept_path_uses_all_execution_lanes(self):
+        start = monotonic()
+        epoch = int(time() * 1000)
+
+        def clock():
+            return epoch + int((monotonic() - start) * 10_000)
+
+        account = journal(clock())
+        broker = rd_quota.AccountBroker(account, "isolated", clock)
+        broker.acquire()
+        items = [item(start=str(date(2020, 1, 2) + timedelta(days=n))) |
+                 {"destination": "isolated", "destination_ids": [f"dest-{n}"]} for n in range(12)]
+        batch = {"items": items, "capture_policy": bronze_capture.POLICY, "index_sha256": "a" * 64, "schema_version": 24,
+                 "created_at": int(time()), "rd_policy": {}, "stage": "stage"}
+        execution = Memory({"sequence": 0, "previous": None, "next_id": "1", "state": bulk_batch.initial(batch)})
+        sequence = count()
+        execution.new_ids = lambda n: [f"stage-{next(sequence)}" for _ in range(n)]
+        stored = {}
+        transport = FinMindTransport(broker, "isolation-only", preflight=False, payload=lambda _auth, params, _limit:
+            (encode({"status": 200, "data": [{"date": params["start_date"], "value": 10}]}), "identity"))
+
+        def write(_parent, _name, _mime, _access, data, *, create, file_id):
+            self.assertEqual(stored.setdefault(file_id, data), data)
+            return file_id
+
+        def read(file_id, _item, _access):
+            packed = stored[file_id]
+            return gzip.decompress(packed), packed
+
+        with (patch.object(bulk_batch, "ensure", side_effect=write), patch.object(bulk_batch, "read_blob", side_effect=read),
+              patch.object(bulk_batch, "read_stage", side_effect=lambda _batch, i, pending, a: read(pending["id"], i, a)),
+              patch("scripts.r11_backer.bronze_ledgers.ensure", side_effect=write)):
+            completed = rc_pipeline.dispatch(batch, execution.record, execution, "isolated", 500, transport,
+                CapacityGuard(lambda: {"available_bytes": 100 * 1024**3}), lambda i, _access, **_kw: i["destination"], seconds=10)
+        state = completed["state"]
+        counts = Counter(row["status"] for row in state["tasks"].values())
+        self.assertEqual(counts, {bronze_capture.VERIFIED: 12})
+        self.assertEqual(set(state["rc_run_metrics"]["500"]["execution_source_attempts"]), set(rd_lanes.LANES))
+        self.assertTrue(all(x["receipt"]["rd_execution"]["logical_lane"] == "B08" for x in state["tasks"].values()))
+        broker.close()
