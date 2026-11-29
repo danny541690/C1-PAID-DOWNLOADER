@@ -90,7 +90,7 @@ def verify_deployment(sealed, file_id, active_id, phase):
             proof["state"] == "READY_FOR_RC_RESUME" and proof["paid_http_requests"] == 0 and
             proof["tested_count"] > 0 and proof["restored_staging_count"] == 10, "RC_QUALIFICATION_EVIDENCE")
     tag = os.environ["R12R_DEPLOY_REF"]
-    require(tag in {INITIAL_TAG, TAG, rd_governance.TAG, rd_governance.STREAM_TAG}, "RC_UNRECOGNIZED_DEPLOY_REF")
+    require(tag in {INITIAL_TAG, TAG} | rd_governance.TAGS, "RC_UNRECOGNIZED_DEPLOY_REF")
     rd = None
     if tag == INITIAL_TAG:
         require(value["commit"] == checkout, "RC_INITIAL_DEPLOYMENT_SHA")
@@ -99,10 +99,12 @@ def verify_deployment(sealed, file_id, active_id, phase):
         supplement = maintenance(sealed, github, root, folder, value, ref_id, digest(raw), checkout)
     else:
         supplement = maintenance(sealed, github, root, folder, value, ref_id, digest(raw), rd_governance.PREVIOUS)
-        primary = rd_governance.PRIMARY if tag == rd_governance.STREAM_TAG else checkout
+        primary = checkout if tag == rd_governance.TAG else rd_governance.PRIMARY
         rd = rd_governance.approval(sealed, github, folder, supplement, primary)
-        if tag == rd_governance.STREAM_TAG:
-            rd["stream"] = rd_governance.stream_approval(sealed, github, folder, rd, checkout)
+        if tag != rd_governance.TAG:
+            rd["stream"] = rd_governance.stream_approval(sealed, github, folder, rd, rd_governance.STREAM_COMMIT)
+        if tag == rd_governance.SERIES_TAG:
+            rd["series"] = rd_governance.series_approval(sealed, github, folder, rd, checkout)
     dep = github.json(f"/git/ref/{tag.removeprefix('refs/')}")
     require(dep["object"] == {"sha": checkout, "type": "commit", "url": dep["object"]["url"]}, "RC_PRODUCTION_TAG_CHANGED")
     if phase == "admission":

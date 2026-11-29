@@ -248,10 +248,11 @@ class Runtime:
                 target = control.get("active_batch_target", rc_schedule.INITIAL_BATCH)
                 limit = target
                 stamp = datetime.now(SNAPSHOT_ZONE).isoformat()
+                series = self.rd.get("series", {}).get("source") if self.rd else None
                 while True:
                     selected, start, finish, exhausted, holds = rc_schedule.render(
                         index, self.sealed.read, control["cursors"][queue], control.get("rc_cursor"),
-                        limit=limit, known_requests=baseline["coverage"]["exact"], captured_at=stamp)
+                        limit=limit, known_requests=baseline["coverage"]["exact"], captured_at=stamp, series_revision=series)
                     if not self.rd:
                         break
                     report, witnesses = self._rd_profile
@@ -331,6 +332,8 @@ class Runtime:
             control["rd_release_sha256"] = self.rd["sha256"]
             if stream := self.rd.get("stream"):
                 control["rd_stream_sha256"] = stream["sha256"]
+            if series := self.rd.get("series"):
+                control["rd_series_sha256"] = series["sha256"]
         rec = advance(self.master, rec, **{NAMESPACE: control})
         return rec, control, batch, batch_store, None
 
@@ -699,7 +702,8 @@ def live_runtime(access, sealed, release_file, phase):
             os.environ.get("GITHUB_REPOSITORY") == "danny541690/C1-PAID-DOWNLOADER" and
             os.environ.get("R12R_WORKFLOW_INVOKE") == WORKFLOW, "V26R_OFFICIAL_WORKFLOW_REQUIRED")
     active_id = os.environ.get("R12R_ACTIVE_RELEASE_FILE_ID")
-    rc = os.environ.get("R12R_DEPLOY_REF") in {rc_governance.INITIAL_TAG, rc_governance.TAG, rd_governance.TAG, rd_governance.STREAM_TAG}
+    rc_refs = {rc_governance.INITIAL_TAG, rc_governance.TAG} | rd_governance.TAGS
+    rc = os.environ.get("R12R_DEPLOY_REF") in rc_refs
     authorized = rc_governance.verify_deployment(sealed, release_file, active_id, phase) if rc else approval(sealed, release_file, active_id)
     rb_governance.verify_release(sealed, authorized, WORKFLOW)
     if not rc and phase in {"admission", "launch"}:
@@ -728,7 +732,7 @@ def live_runtime(access, sealed, release_file, phase):
 
 
 def run_cli(args):
-    if os.environ.get("R12R_DEPLOY_REF") in {rc_governance.INITIAL_TAG, rc_governance.TAG, rd_governance.TAG, rd_governance.STREAM_TAG}:
+    if os.environ.get("R12R_DEPLOY_REF") in {rc_governance.INITIAL_TAG, rc_governance.TAG} | rd_governance.TAGS:
         with recovery_policy():
             return run_controller(args)
     return run_controller(args)

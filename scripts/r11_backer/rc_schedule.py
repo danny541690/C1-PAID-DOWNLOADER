@@ -4,6 +4,7 @@ from collections import defaultdict, deque
 from itertools import islice
 
 from . import executable_manifest_v26 as manifest
+from . import rd_series
 from .bulk_manifest import check_window, overlap_decision
 from .release_rehearsal import require
 
@@ -21,7 +22,7 @@ def migrate(index, rows, old):
     return {"sealed": old["manifest_sha256"], "offsets": consumed, "lane_turn": 0, "dataset_turn": {}, "legacy_anchor": old}
 
 
-def render(index, read, old, saved, *, limit, known_requests=(), captured_at):
+def render(index, read, old, saved, *, limit, known_requests=(), captured_at, series_revision=None):
     _, shards, axes = manifest.read_inputs(index, read)
     rows = shards["rows"]
     cursor = saved or migrate(index, rows, old)
@@ -30,14 +31,31 @@ def render(index, read, old, saved, *, limit, known_requests=(), captured_at):
     counts = [row["normal_counts"]["requests"] for row in rows]
     offsets, previous = list(cursor["offsets"]), dict(cursor["dataset_turn"])
     streams, lanes = {}, defaultdict(deque)
+    revision = cursor.get("index_series_revision")
+    if series_revision and revision:
+        require(revision["source"] == series_revision, "RD_INDEX_REVISION_CHANGED")
     for pos, (row, total, offset) in enumerate(zip(rows, counts, offsets, strict=True)):
-        require(type(offset) is int and 0 <= offset <= total, "RC_DATASET_CURSOR_RANGE")
-        if offset < total:
+        if series_revision and row["dataset"] == rd_series.DATASET:
+            pairs = rd_series.replacement(row, axes, series_revision)
+            require(type(offset) is int and 0 <= offset <= total + len(pairs), "RC_DATASET_CURSOR_RANGE")
+            if revision is None:
+                require(offset <= total, "RD_INDEX_MISSING_REVISION")
+                revision = rd_series.revision_event(row, offset, pairs, series_revision)
+            else:
+                require(offset >= total and revision == rd_series.revision_event(row, revision["old_cursor"], pairs, series_revision),
+                        "RD_INDEX_REVISION_CURSOR")
+            counts[pos] += len(pairs)
+            offsets[pos] = max(offset, total)
+            streams[pos] = iter(pairs[offsets[pos] - total:])
+        else:
+            require(type(offset) is int and 0 <= offset <= total, "RC_DATASET_CURSOR_RANGE")
+            streams[pos] = islice(((spec, params) for spec in row["normal"] for params in manifest.parameters(spec, axes)), offset, None)
+        if offsets[pos] < counts[pos]:
             candidate_lanes = {plan["lane"] for plan in row["normal"]}
             require(len(candidate_lanes) == 1 and candidate_lanes <= set(LANES), "RC_DATASET_LANE_BINDING")
-            lane = candidate_lanes.pop()
-            lanes[lane].append(pos)
-            streams[pos] = islice(((spec, params) for spec in row["normal"] for params in manifest.parameters(spec, axes)), offset, None)
+            lanes[candidate_lanes.pop()].append(pos)
+    if series_revision:
+        require(revision is not None, "RD_INDEX_SERIES_ROW_MISSING")
     for lane, queue in lanes.items():
         if lane in previous:
             first = next((n for n, value in enumerate(queue) if value > previous[lane]), 0)
@@ -66,6 +84,8 @@ def render(index, read, old, saved, *, limit, known_requests=(), captured_at):
         elif intersection:
             holds.append({"request_id": item["request_id"], "reason": decision, "coverage_ids": sorted(intersection)})
     latest = cursor | {"offsets": offsets, "lane_turn": turn, "dataset_turn": previous}
+    if revision:
+        latest["index_series_revision"] = revision
     return selected, cursor, latest, offsets == counts, holds
 
 

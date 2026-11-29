@@ -61,6 +61,9 @@ def publish(runtime):
         value["b00_actual_in_rolling_snapshot"] = sum(x.get("started") is not None for x in book["events"])
     if current_rd:
         value["rd_release"] = {k: current_rd[k] for k in ("file_id", "sha256", "qualification_run")}
+        if series := current_rd.get("series"):
+            value["rd_series_release"] = {k: series[k] for k in ("file_id", "sha256", "qualification_run")}
+            value["native_index_revision"] = (control.get("rc_cursor") or {}).get("index_series_revision")
         value["rd_repairs_acted"] = len(control.get("rd_repairs_acted", []))
         value["rd_repairs_fixed"] = len(control.get("rd_repairs_fixed", []))
         value["rd_isolated_contract_shapes"] = sorted(k for k, v in control.get("rd_circuit", {}).items() if len(v["request_ids"]) >= 2)

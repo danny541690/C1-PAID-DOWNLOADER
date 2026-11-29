@@ -3,6 +3,7 @@
 import json
 from datetime import datetime
 
+from . import rd_series
 from .final_readiness_v2 import original, private_path
 from .full_release_evidence import CAMPAIGN, INDEX_SHA, TASK_ID, WORKFLOW
 from .integration_pilot import digest, encode
@@ -10,9 +11,12 @@ from .release_rehearsal import require
 
 TAG = "refs/tags/r12-v26rd-production"
 STREAM_TAG = "refs/tags/r12-v26rd-production-p1"
+SERIES_TAG = "refs/tags/r12-v26rd-production-p2"
+TAGS = {TAG, STREAM_TAG, SERIES_TAG}
 BRANCH = "codex/r12-v26rd"
 STREAM_BRANCH = "codex/r12-v26rd-streaming"
 PRIMARY = "b7baeeb069d6176393baa24de4698036b06d0dd1"
+STREAM_COMMIT = "ac13e753f8dc94b2c0924f29b6a00308456173d3"
 PREVIOUS = "d611496b690dc8e75180d734c3ac2a4982e2de9c"
 SPEC_SHA = "1b3f5e631dff2e831d55ff0db2eba0d95088f423eb5ff0d59352eff2b266743a"
 SPEC = "RD_AUTHORIZATION_SPEC.md"
@@ -22,6 +26,7 @@ PROBES = "RD_CANARY_PLAN.json"
 REPAIRS = "RD_B09_REPAIR_ROSTER.json"
 STREAM_REPORT = "RD_STREAM_TEST_REPORT.json"
 STREAM_REPAIRS = "RD_STREAM_ADDITIONAL_REPAIRS.json"
+SERIES_REPORT = "RD_SERIES_TEST_REPORT.json"
 
 
 def spec_folder(sealed):
@@ -75,6 +80,14 @@ def verify_control(record, control, rd):
             anchor = supplement["master"]
             require(record["sequence"] == anchor["sequence"] and digest(encode(record)) == anchor["sha256"] and
                     control["active"] is None, "RD_STREAM_REQUIRES_COMMITTED_BOUNDARY")
+    if series := rd.get("series"):
+        if value := control.get("rd_series_sha256"):
+            require(value == series["sha256"], "RD_INDEX_ACTIVE_RELEASE_CHANGED")
+        else:
+            anchor = series["master"]
+            require(record["sequence"] == anchor["sequence"] and digest(encode(record)) == anchor["sha256"] and
+                    control["active"] is None and control.get("rd_stream_sha256") == rd["stream"]["sha256"],
+                    "RD_INDEX_REQUIRES_COMMITTED_BOUNDARY")
 
 
 def stream_name(commit):
@@ -100,4 +113,33 @@ def stream_approval(sealed, github, folder, principal, commit):
     require(proof["state"] == "READY_FOR_RD_STREAM_RESUME" and proof["spec_sha256"] == SPEC_SHA and
             proof["run_id"] == run["id"] and proof["commit"] == commit and proof["tests"] >= 6 and
             not proof["paid_api_requests"] and proof["streamed_raw_bytes"] > 24 * 1024**2, "RD_STREAM_QUALIFICATION_EVIDENCE")
+    return value | {"file_id": fid, "sha256": digest(raw)}
+
+
+def series_name(commit):
+    return f"R12_1_V26_RD_SERIES_CONTINUATION_{commit[:16]}.json"
+
+
+def series_approval(sealed, github, folder, principal, commit):
+    fid, raw = original(sealed.access, folder, series_name(commit))
+    value, parent = json.loads(raw), principal["stream"]
+    require(value["decision"] == "USER_APPROVED_RD_NATIVE_INDEX_CONTINUATION" and value["task_id"] == TASK_ID and
+            value["campaign"] == CAMPAIGN and value["scope"] == "RESUME_EXISTING_CAMPAIGN" and value["spec_sha256"] == SPEC_SHA and
+            value["manifest_sha256"] == INDEX_SHA and value["previous_commit"] == STREAM_COMMIT == parent["commit"] and
+            value["commit"] == commit and value["parent"] == {"file_id": parent["file_id"], "sha256": parent["sha256"]} and
+            value["master"]["folder_id"] == parent["master"]["folder_id"] and value["master"]["sequence"] >= parent["master"]["sequence"],
+            "RD_INDEX_RELEASE_CHAIN")
+    when = datetime.fromisoformat(value["approved_at"])
+    require(when.tzinfo and when <= datetime.now(when.tzinfo), "RD_INDEX_APPROVAL_TIMESTAMP")
+    run = github.json(f"/actions/runs/{int(value['qualification_run'])}")
+    require(run["conclusion"] == "success" and run["head_sha"] == commit and
+            run["path"].split("@", 1)[0].endswith(f"/{WORKFLOW}"), "RD_INDEX_QUALIFICATION_RUN")
+    root = principal["evidence_folder_id"]
+    directory = private_path(sealed.access, root, f"{run['id']}_{run['run_attempt']}")
+    proof = document(sealed, directory, SERIES_REPORT, value["qualification_report"])
+    source = document(sealed, root, rd_series.SOURCE, value["source"])
+    require(proof["state"] == "READY_FOR_RD_INDEX_RESUME" and proof["spec_sha256"] == SPEC_SHA and
+            proof["run_id"] == run["id"] and proof["commit"] == commit and proof["tests"] >= 5 and
+            not proof["paid_api_requests"] and proof["source"] == value["source"] and proof["index_ids"] == list(rd_series.SERIES) and
+            source["dataset"] == rd_series.DATASET and source["index_ids"] == list(rd_series.SERIES), "RD_INDEX_QUALIFICATION_EVIDENCE")
     return value | {"file_id": fid, "sha256": digest(raw)}

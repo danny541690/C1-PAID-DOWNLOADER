@@ -66,6 +66,8 @@ def page_response(item, params, raw):
     identities = [row[rule.identity_field] for row in objects if rule.identity_field in row and key_value(row[rule.identity_field])]
     entity_mismatch = sum(str(value) != str(params["data_id"]) for value in identities) if "data_id" in params else 0
     require(not identities or entity_mismatch < len(identities), "BRONZE_WRONG_RESPONSE_ENTITY")
+    if item["dataset"] == "TaiwanStockTotalReturnIndex" and item["mode"] == "SERIES_RANGE":
+        require(not entity_mismatch, "BRONZE_WRONG_RESPONSE_ENTITY")
     dates = [day for row in objects if rule.date_field and (day := observation(rule, row)) is not None]
     latest = last or first if rule.query_mode == "single_day" else last
     outside = sum(bool(first and day < first or latest and day > latest) for day in dates)
