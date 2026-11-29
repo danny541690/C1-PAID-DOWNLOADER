@@ -22,7 +22,7 @@ defaults:
     shell: bash
 env:
   R12R_WORKFLOW_INVOKE: r12-v26r-production-full-history.yml
-  R12R_DEPLOY_REF: refs/tags/r12-v26rc-production
+  R12R_DEPLOY_REF: refs/tags/r12-v26rc-production-p1
 
 jobs:
   rc-qualification:
