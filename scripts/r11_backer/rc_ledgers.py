@@ -27,7 +27,13 @@ def rows_for(batch, execution, result):
         by_task[key].append(event | {"reservation_id": rid, "attempt_id": rid, "request_id": entries[key]["request_id"]})
     verified = {key for key, task in states.items() if task["status"] == VERIFIED}
     require(verified == set(result["receipts"]), "RC_B10_MASTER_TASK_SET")
-    artifacts = {f"{lane}_LEDGER.json": {"tasks": {}} for lane in LANES}
+    artifacts = {f"{lane}_LEDGER.json": {"tasks": {}, "executed_attempts": []} for lane in LANES}
+    for attempts in by_task.values():
+        for attempt in attempts:
+            if (permit := attempt.get("permit")) and permit["execution_lane"] in LANES:
+                require(permit["attempt_id"] == attempt["reservation_id"] and permit["request_id"] == attempt["request_id"] and
+                        permit["commit_sha256"] and permit["worker_id"], "RD_EXECUTION_LINEAGE")
+                artifacts[f"{permit['execution_lane']}_LEDGER.json"]["executed_attempts"].append(attempt)
     errors, acceptance, coverage = {}, {}, {}
     file_ids = set()
     receipt_ids = set()
@@ -67,6 +73,11 @@ def rows_for(batch, execution, result):
                   "file_ids": [row.get("file_id") for row in (receipt or {}).get("files", [])],
                   "error_ids": error_ids, "staged_recovered": task.get("recovered", False),
                   "legacy_task_id": item.get("legacy_task_id")}
+        if "rd_policy" in batch:
+            ledger["logical_lane"] = item["lane"]
+            ledger["execution"] = task.get("rd_execution")
+            ledger["repair_parent"] = item.get("rd_repair_parent")
+            ledger["revised_from_request"] = item.get("rd_parent_request_id")
         if lane in LANES:
             artifacts[f"{lane}_LEDGER.json"]["tasks"][key] = ledger
         else:
@@ -95,18 +106,22 @@ def rows_for(batch, execution, result):
     require(len(all_lanes) == len(set(all_lanes)) and set(all_lanes) == expected and set(coverage) == set(acceptance) == verified,
             "RC_LANE_B10_B00_RECONCILIATION")
     artifacts["B09_ERROR_LEDGER.json"] = {"errors": errors, "supplemental_tasks": metrics.get("B09_tasks", {})}
+    if "rd_policy" in batch:
+        artifacts["B09_ERROR_LEDGER.json"]["executed_attempts"] = [event for events in by_task.values() for event in events
+                                                                 if event.get("permit", {}).get("execution_lane") == "B09"]
     artifacts["B10_ACCEPTANCE_LEDGER.json"] = {"receipts": acceptance}
     artifacts["COVERAGE_LEDGER.json"] = {"observations": coverage, "historical_denominator": None}
     return artifacts, {"task_ids": sorted(expected), "receipt_ids": sorted(receipt_ids), "file_ids": sorted(file_ids),
                        "reservation_ids": sorted(reservations), "error_ids": sorted(errors),
                        "recovered_staging": sorted(key for key, task in states.items() if task.get("recovered")),
                        "lanes": {lane: dict(Counter(x["status"] for x in artifacts[f"{lane}_LEDGER.json"]["tasks"].values()))
-                                 for lane in LANES}}
+                                 for lane in LANES},
+                       "execution_lanes": {lane: len(artifacts[f"{lane}_LEDGER.json"]["executed_attempts"]) for lane in LANES}}
 
 
 def commit(batch, execution, result, folder, account, access, master):
     artifacts, identities = rows_for(batch, execution, result)
-    latest, book, _ = quota.open_book(account)
+    latest, book, _ = quota.open_book(account, parallel="rd_policy" in batch)
     rolling = [event for event in book["events"] if event["charge"] > book["time_ms"] - HOUR_MS]
     actual = [x for x in rolling if x.get("started") is not None]
     uncertain = [x for x in rolling if not x.get("known") and x.get("status") != "NOT_SENT"]
@@ -125,6 +140,12 @@ def commit(batch, execution, result, folder, account, access, master):
         "counts_by_state": result["states"], "new_packed_bytes": sum(r["proof"]["bytes"] for r in result["receipts"].values()),
         "observed_rows_without_dedup": sum(r["proof"]["rows"] for r in result["receipts"].values()),
         "capacity": execution["state"].get("capacity_guard")}
+    if "rd_policy" in batch:
+        artifacts["B00_LATENCY_BREAKDOWN.json"] = {"runs": execution["state"].get("rc_run_metrics", {}),
+                                                   "rolling_reservations": len(rolling), "rolling_confirmed": len(actual),
+                                                   "account_last_event_at_ms": book["time_ms"]}
+        artifacts["EIGHT_LANE_LOAD_BALANCING_REPORT.json"] = {
+            "execution_lanes": identities["execution_lanes"], "logical_lanes": identities["lanes"]}
     artifacts["MASTER_RECONCILIATION_REPORT.json"] = {
         "receipt_set_sha256": digest(encode(identities["receipt_ids"])), "tasks": len(identities["task_ids"]),
         "receipts": len(identities["receipt_ids"]), "files": len(identities["file_ids"]),

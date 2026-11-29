@@ -83,12 +83,21 @@ def adapt_rule(rule, mode, raw_limit):
                    allowed_parameters=tuple(sorted(allowed)), required_parameters=tuple(sorted(required)))
 
 
+RD_SOURCE_VERSION = "FinMind_v4_native_history_v26_rd1"
+
+
 def compile_window(*, rule, mode, params, lane, venue, version, completeness, coverage, evidence,
                    raw_limit, max_pages=1, capture=None, legacy_query=None):
     """Build a task-shaped manifest row compatible with B01–B10."""
     from .v2_registry import check_parameters
 
     active = adapt_rule(rule, mode, raw_limit)
+    if version == RD_SOURCE_VERSION:
+        from .rd_contracts import BOUND_DAY, OPTIONS
+
+        require(mode == "MARKET_DAY" and rule.dataset in BOUND_DAY or mode == "ENTITY_RANGE" and rule.dataset == OPTIONS,
+                "RD_NATIVE_CONTRACT_SCOPE")
+        active = replace(active, required_parameters=tuple(sorted(set(active.required_parameters) | {"end_date"})))
     deferred = completeness.get("method") == "deferred_source_reconciliation"
     boundary_probe = deferred and completeness.get("planned_class") == "EXPLORATION"
     require(active.grain in ALLOWED_GRAINS and (re.fullmatch(r"B0[1-8]", lane) or boundary_probe and lane == "B09") and type(max_pages) is int and
@@ -108,7 +117,7 @@ def compile_window(*, rule, mode, params, lane, venue, version, completeness, co
         require(completeness.get("native_universe") == "FULL_RESPONSE_SCOPE", "MARKET_COMPLETENESS_SCOPE")
     method = completeness.get("method")
     require((method in {"expected_keys", "expected_multiset", "split_reconciliation", "confirmed_empty"} or
-             deferred and version == "FinMind_v4_native_history_v26" and
+             deferred and version in {"FinMind_v4_native_history_v26", RD_SOURCE_VERSION} and
              completeness.get("verifier") in {"PROVIDER_SPLIT", "OFFICIAL_EXPECTED_KEYS", "OFFICIAL_ROW_MULTISET"}) and
             evidence, "INDEPENDENT_WINDOW_EVIDENCE_REQUIRED")
     require(method != "confirmed_empty" or (active.grain in {"event", "event_interval"} and

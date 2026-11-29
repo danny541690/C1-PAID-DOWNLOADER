@@ -149,24 +149,31 @@ class FinMindTransport:
         self.broker, self._token, self.preflight = broker, token, preflight
         self.payload, self.account = payload, account
 
-    def fetch(self, params, raw_limit, *, identifier, lane):
+    def fetch(self, params, raw_limit, *, identifier, lane, ticket=None):
         return self._call(kind="data", scope=params["dataset"], identifier=identifier, lane=lane,
-                          operation=lambda: self.payload(self._token, params, raw_limit))
+                          operation=lambda: self.payload(self._token, params, raw_limit), ticket=ticket)
 
     def calibrate(self, identifier):
         return self._call(kind="account", scope="user_info", identifier=identifier, lane="ACCOUNT",
                           operation=lambda: self.account(ACCOUNT, self._token))
 
-    def _call(self, *, kind, scope, identifier, lane, operation):
-        grant, started = self.broker.wait_reserve(identifier, kind, lane, scope, preflight=self.preflight)
+    def _call(self, *, kind, scope, identifier, lane, operation, ticket=None):
+        if ticket is None:
+            grant, started = self.broker.wait_reserve(identifier, kind, lane, scope, preflight=self.preflight)
+        else:
+            require(kind == "data" and not self.preflight and ticket.grant.identifier == identifier, "RD_TRANSPORT_TICKET_BINDING")
+            grant, started = self.broker.consume(ticket)
         t0 = monotonic()
         try:
             answer = operation()
+            received = monotonic()
             raw = answer[0] if kind == "data" else None
             raw_sha = digest(raw) if raw is not None else None
             body = json.loads(raw) if kind == "data" else answer
             code = provider_block_code(body.get("status")) if isinstance(body, dict) else None
-            detail = {"http_success": True, "provider_code": code, "elapsed_seconds": round(monotonic() - t0, 4)}
+            compression = answer[3] if kind == "data" and len(answer) == 4 else 0
+            detail = {"http_success": True, "provider_code": code, "elapsed_seconds": round(received - t0 - compression, 4),
+                      "source_decode_validation_seconds": round(monotonic() - received, 4)}
             if raw_sha is not None:
                 detail["raw_sha256"] = raw_sha
             retry_after = body.get("retry_after") if isinstance(body, dict) else None

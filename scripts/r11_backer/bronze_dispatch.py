@@ -42,15 +42,20 @@ def page_metadata(item, pending, raw, packed, encoding):
             "raw_bytes": len(raw), "bytes": len(packed), "transport_content_encoding": encoding}
 
 
-def capture_body(item, pending, transport):
+def capture_body(item, pending, transport, *, ticket=None):
     key = item["request_id"]
     with operation_scope(pending["lane"], key):
         try:
-            outcome, response = transport.fetch(pending["params"], item["raw_limit"], identifier=pending["grant_id"], lane=pending["lane"])
+            outcome, response = transport.fetch(pending["params"], item["raw_limit"], identifier=pending["grant_id"], lane=pending["lane"],
+                                                **({"ticket": ticket} if ticket else {}))
         except quota.Deferred as error:
             reason = str(error)
             if reason in {"B00_NEXT_PACED_SLOT", "B00_PROVIDER_AUTHORIZATION_HOLD"}:
                 return {"event": "NOT_CHARGED", "message": reason, "retry_at": ((error.due or 0) + 999) // 1000}, None
+            if reason == "RD_PERMIT_NOT_DUE":
+                return {"event": "PERMIT_NOT_DUE", "message": reason}, None
+            if reason == "RD_RESERVED_NOT_SENT":
+                return {"event": "RESERVED_NOT_SENT", "message": reason, "retry_at": ((error.due or 0) + 999) // 1000}, None
             return {"event": "UNCERTAIN", "message": reason}, None
         if response is None:
             code = outcome.get("provider_code")
@@ -59,11 +64,11 @@ def capture_body(item, pending, transport):
             return {"event": "HTTP_ATTEMPT", "message": str(message), "provider_code": code, "retryable": retry,
                     "elapsed_seconds": outcome["elapsed_seconds"], "retry_after_header": outcome.get("retry_after"),
                     "source_error_message": outcome.get("source_error_message")}, None
-        raw, encoding = response
+        raw, encoding, *compressed_body = response
         raw_sha = digest(raw)
         started = monotonic()
-        packed, _, _ = compress_original(raw)
-        compressed = monotonic() - started
+        packed = compressed_body[0] if compressed_body else compress_original(raw)[0]
+        compressed = compressed_body[1] if compressed_body else monotonic() - started
         try:
             require(outcome.get("raw_sha256") == raw_sha, "BRONZE_TRANSPORT_RAW_SHA")
             page = page_metadata(item, pending, raw, packed, encoding)
@@ -95,6 +100,8 @@ def add_history(task, pending, outcome, now):
     finding.update({key: value for key, value in outcome.items() if key != "page"})
     if page := outcome.get("page"):
         finding.update({key: page[key] for key in ("raw_sha", "packed_sha")})
+    if pending.get("permit"):
+        finding["permit"] = pending["permit"]
     return task | {"history": task.get("history", []) + [finding]}
 
 
@@ -119,8 +126,11 @@ def apply_result(item, task, outcome, now):
 def note_event(events, key, pending, outcome):
     grant = pending["grant_id"]
     if not any(row["request_id"] == grant for row in events):
-        events.append({"kind": "download", "run": pending["run"], "at": pending["at"], "task_id": key,
-                       "request_id": grant, "lane": pending["lane"], "unconfirmed": outcome["event"] == "UNCERTAIN"})
+        entry = {"kind": "download", "run": pending["run"], "at": pending["at"], "task_id": key,
+                 "request_id": grant, "lane": pending["lane"], "unconfirmed": outcome["event"] == "UNCERTAIN"}
+        if pending.get("permit"):
+            entry |= {"permit": pending["permit"], "source_disposition": outcome["event"]}
+        events.append(entry)
 
 
 def recover(batch, record, journal, access, now):

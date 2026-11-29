@@ -88,7 +88,7 @@ def fetch_original(auth, task=TASK, *, byte_limit=RAW_LIMIT):
         return response.read(byte_limit + 1)
 
 
-def fetch_native_payload(auth, parameters, byte_limit):
+def fetch_native_payload(auth, parameters, byte_limit, *, stream_capture=False):
     """Read exactly one native page at a time with a decoded-byte and HTTP framing bound."""
     from .bulk_manifest import ENDPOINT, MAX_RAW
 
@@ -109,11 +109,16 @@ def fetch_native_payload(auth, parameters, byte_limit):
                 require(length <= byte_limit, "NATIVE_RESPONSE_LIMIT")
 
         def decode(stream):
+            if stream_capture:
+                from .rd_stream import compact
+
+                raw, packed, _, _, compression = compact(stream, byte_limit)
+                return raw, packed, compression
             data = bytearray()
             while chunk := stream.read(min(64 * 1024, byte_limit + 1 - len(data))):
                 data.extend(chunk)
                 require(len(data) <= byte_limit, "NATIVE_RESPONSE_LIMIT")
-            return bytes(data)
+            return bytes(data), None, 0.0
 
         if encoding == "gzip":
             class Counted:
@@ -127,12 +132,12 @@ def fetch_native_payload(auth, parameters, byte_limit):
 
             counted = Counted()
             with gzip.GzipFile(fileobj=counted) as stream:
-                raw = decode(stream)
+                raw, packed, compression = decode(stream)
             require(length is None or length == counted.encoded_bytes, "TRUNCATED_CONTENT_LENGTH")
         else:
-            raw = decode(response)
+            raw, packed, compression = decode(response)
             require(length is None or len(raw) == length, "TRUNCATED_CONTENT_LENGTH")
-        return raw, encoding
+        return (raw, encoding, packed, compression) if stream_capture else (raw, encoding)
 
 
 def management_folder(access, *, create):

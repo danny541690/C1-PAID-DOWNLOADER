@@ -73,6 +73,13 @@ def expire_active(state, now):
 
 def apply(state, change):
     """Replay the same mutation for a fresh process and for the originating writer."""
+    if change["action"] == "transaction":
+        steps = change["steps"]
+        require(0 < len(steps) <= 16 and all(s["action"] in {"reserve", "result"} for s in steps),
+                "B00_TRANSACTION_CONTENT")
+        for step in steps:
+            state = apply(state, step | {"now": change["now"]})
+        return state
     book = deepcopy(state)
     now, action = change["now"], change["action"]
     require(type(now) is int and now >= state["time_ms"], "B00_CLOCK_REGRESSION")
@@ -117,7 +124,7 @@ def apply(state, change):
     return book
 
 
-def open_book(journal):
+def open_book(journal, *, parallel=False):
     latest = journal.head()
     require(latest is not None, "B00_MISSING_CHECKPOINT")
     state = latest["state"]
@@ -130,8 +137,11 @@ def open_book(journal):
             current["state"]["account"] == ACCOUNT, "B00_DELTA_BASE_BINDING")
     book = current["state"]["book"]
     require(0 < latest["sequence"] - current["sequence"] <= CHECKPOINT_REVISIONS, "B00_REPLAY_LIMIT")
+    recent = journal.read_revisions(current["sequence"] + 1, latest["sequence"]) if parallel and hasattr(journal, "read_revisions") else {}
     while current["sequence"] < latest["sequence"]:
-        following = journal.load(current["next_id"], current["sequence"] + 1)
+        sequence = current["sequence"] + 1
+        found = recent.get(sequence)
+        following = found[1] if found and found[0] == current["next_id"] else journal.load(current["next_id"], sequence)
         require(following and following["previous"] == digest(encode(current)) and
                 following["state"].get("base") == root and following["state"].get("account") == ACCOUNT,
                 "B00_DELTA_CHAIN")

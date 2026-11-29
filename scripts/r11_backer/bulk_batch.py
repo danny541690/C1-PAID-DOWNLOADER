@@ -116,7 +116,13 @@ def read_stage(manifest, item, pending, access):
 
 
 def stage_blob(manifest, item, pending, packed, access):
-    file_id = ensure(manifest["stage"], stage_name(item, pending), GZIP, access, packed, create=True, file_id=pending["id"])
+    from . import rd_upload
+
+    if "rd_policy" in manifest and len(packed) > rd_upload.THRESHOLD:
+        file_id = rd_upload.resumable(manifest["stage"], manifest["stage"], stage_name(item, pending), GZIP, access, packed,
+                                     file_id=pending["id"], item=item, raw_sha=pending["expected_page"]["raw_sha"])
+    else:
+        file_id = ensure(manifest["stage"], stage_name(item, pending), GZIP, access, packed, create=True, file_id=pending["id"])
     require(read_blob(file_id, item, access)[1] == packed, "NATIVE_STAGE_READBACK")
 
 

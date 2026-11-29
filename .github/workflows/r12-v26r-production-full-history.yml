@@ -1,5 +1,5 @@
-name: R12.1 V2.6-RC Continuous Full History Recovery
-run-name: R12 V2.6-RC ${{ inputs.mode || 'watchdog' }}
+name: R12.1 V2.6-RD Durable Quota and Native Contracts
+run-name: R12 V2.6-RD ${{ inputs.mode || 'watchdog' }}
 on:
   workflow_dispatch:
     inputs:
@@ -22,14 +22,14 @@ defaults:
     shell: bash
 env:
   R12R_WORKFLOW_INVOKE: r12-v26r-production-full-history.yml
-  R12R_DEPLOY_REF: refs/tags/r12-v26rc-production-p1
+  R12R_DEPLOY_REF: refs/tags/r12-v26rd-production
 
 jobs:
-  rc-qualification:
+  rd-qualification:
     if: >-
       github.repository == 'danny541690/C1-PAID-DOWNLOADER' &&
       github.event_name == 'workflow_dispatch' && inputs.mode == 'rc-qualification' &&
-      github.ref_name == 'codex/r12-final-readiness-v2' && inputs.release_file == ''
+      github.ref_name == 'codex/r12-v26rd' && inputs.release_file == ''
     runs-on: ubuntu-latest
     timeout-minutes: 22
     steps:
@@ -37,13 +37,13 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Replay the interrupted checkpoint and inject two Drive lost acknowledgements
+      - name: Verify RD permit windows and resumable Drive recovery in isolation
         env:
           GH_TOKEN: ${{ github.token }}
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
-        run: python3 -m scripts.r11_backer.production_download validate-recovery
+        run: python3 -m scripts.r11_backer.rd_qualification
 
   watchdog:
     if: >-
@@ -70,7 +70,7 @@ jobs:
             readarray -t candidates < <(jq -r --argjson this "$GITHUB_RUN_ID" '.workflow_runs[] |
               select(.id != $this and (.status == "in_progress" or .status == "queued" or
                     .status == "waiting" or .status == "pending" or .status == "requested")) |
-              select(.display_title != "R12 V2.6-RC rc-qualification") | .id' /tmp/r12-runs.json)
+              select((.display_title | endswith(" rc-qualification")) | not) | .id' /tmp/r12-runs.json)
             for peer in "${candidates[@]}"; do
               jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$peer/jobs?per_page=50")
               if jq -e '.jobs | length == 0 or any(.[]; .name == "production" and .status != "completed") or

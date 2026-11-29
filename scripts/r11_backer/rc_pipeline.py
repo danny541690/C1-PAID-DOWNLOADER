@@ -6,7 +6,7 @@ from http.client import IncompleteRead
 from time import monotonic, sleep, time
 from urllib.error import HTTPError
 
-from . import bronze_dispatch as rb, bronze_ledgers, bulk_batch
+from . import autonomous_quota as quota, bronze_dispatch as rb, bronze_ledgers, bulk_batch, rd_contracts, rd_lanes, rd_quota
 from .bronze_capture import VERIFIED
 from .bulk_manifest import packed_limit
 from .drive_retry import RC_ATTEMPTS, RC_DELAY_SECONDS, RetryDue, deadline, error_class, error_message, operation_scope, recovery_policy, transient
@@ -136,10 +136,15 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
     stop = started + seconds
     plan, packed_due, pending_jobs, folders = None, {}, {}, {}
     source_sent = Counter()
+    assigned = Counter()
     measurements = {stage: [] for stage in ("quota_and_api", "http", "compression", "drive_upload_readback", "acceptance", "checkpoint")}
+    durable = isinstance(broker, rd_quota.AccountBroker)
+    waiting, deferrals = {}, 0
+    reserve_after = 0
     items = {item["task_id"]: item for item in batch["items"]}
     record = recover_pending(batch, record, journal, access, int(time()), prior_book or broker.book, run)
     record = keep_readback(capacity.check(flight_bytes(batch, record, native=True), new_batch=True), record, journal)
+    circuit = dict(record["state"].get("rd_circuit", {}))
 
     def worker(stage, item, task, data=None):
         now = monotonic()
@@ -148,7 +153,7 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
                 scope if stage != "acceptance" else "B10", item["task_id"]):
             try:
                 if stage == "quota_and_api":
-                    outcome, packed = rb.capture_body(item, task["pending"], transport)
+                    outcome, packed = rb.capture_body(item, task["pending"], transport, ticket=data)
                     return (outcome, packed), None, monotonic() - now
                 if stage == "drive_upload_readback":
                     bulk_batch.stage_blob(batch, item, task["pending"], data, access)
@@ -164,7 +169,7 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
     def persist(tasks, events, **extra):
         nonlocal record
         t0 = monotonic()
-        record = advance(journal, record, tasks=tasks, events=events, **extra)
+        record = advance(journal, record, tasks=tasks, events=events, **({"rd_circuit": circuit} if durable else {}), **extra)
         measurements["checkpoint"].append(monotonic() - t0)
 
     with ThreadPoolExecutor(max_workers=max_workers) as source, ThreadPoolExecutor(max_workers=UPLOAD_WORKERS) as uploads, \
@@ -173,10 +178,25 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
             now = int(time())
             if hasattr(broker, "renew_if_needed"):
                 broker.renew_if_needed()
+            if durable:
+                broker.flush_due()
             tasks, events = dict(record["state"]["tasks"]), list(record["state"]["events"])
+            if durable and (closures := rd_contracts.closed_tasks(items, tasks, circuit)):
+                tasks.update(closures)
+                persist(tasks, events)
             running = counts()
-            busy = {key for _, key, _ in pending_jobs.values()}
+            busy = {key for _, key, _ in pending_jobs.values()} | set(waiting)
             stopping = monotonic() >= stop
+            if waiting:
+                key = min(waiting, key=lambda k: waiting[k].grant.planned)
+                ticket = waiting[key]
+                earlier = any(other.grant.planned < ticket.grant.planned for other in tuple(broker.tickets.values()))
+                if not earlier and (broker.window_ready(ticket) <= broker.clock() or ticket.grant.deadline < broker.clock()):
+                    waiting.pop(key)
+                    task = tasks[key] | {"pending": tasks[key]["pending"] | {"permit": ticket.evidence()}}
+                    job = source.submit(worker, "quota_and_api", items[key], task, ticket)
+                    pending_jobs[job] = ("quota_and_api", key, ticket)
+                    running["quota_and_api"] += 1
             for key, (data, source_info) in list(packed_due.items()):
                 task = tasks[key]
                 if key not in busy and task["status"] == "REQUESTING" and task.get("rc_retry_at", 0) <= now and running["drive_upload_readback"] < UPLOAD_WORKERS:
@@ -200,12 +220,15 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
                 pending_jobs[job] = ("acceptance", key, None)
                 running["acceptance"] += 1
                 busy.add(key)
-            if not stopping and not broker.book["auth_hold"] and broker.book["paused"] <= broker.clock():
+            if (not stopping and not broker.book["auth_hold"] and broker.book["paused"] <= broker.clock() and
+                    (not durable or not waiting and not broker.tickets and broker.clock() >= reserve_after)):
                 if plan is None or broker.clock() - plan["as_of_ms"] >= REBALANCE_MS:
                     plan = broker.plan(rb.lane_plan(batch, tasks, now))
                 active_repair = sum(stage == "quota_and_api" and task["pending"]["lane"] == "B09"
                                     for stage, key, _ in pending_jobs.values() for task in (tasks[key],))
                 slots = max_workers - running["quota_and_api"]
+                if durable:
+                    slots = min(slots, rd_quota.WINDOW_SIZE)
                 choice = rb.ready_wave(batch, tasks, plan["lane_allocations"], len(items), now)
                 normal_pending = any(not tasks[item["task_id"]]["attempts"] and item["lane"] != "B09" and
                                      not item.get("legacy_repair") for item in choice)
@@ -233,16 +256,56 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
                     size += item["raw_limit"]
                     slots -= 1
                 if chosen:
+                    occupied = {v.execution_lane for stage, _, v in pending_jobs.values()
+                                if durable and stage == "quota_and_api" and v.execution_lane != "B09"}
+                    before_claims = {}
                     for item, file_id in zip(chosen, journal.new_ids(len(chosen)), strict=True):
                         key = item["task_id"]
                         pending = rb.pending_request(batch, item, tasks[key], file_id, now, run, attempt_limit=RC_ATTEMPTS)
-                        tasks[key] |= {"status": "REQUESTING", "attempts": pending["attempt"], "pending": pending, "rc_retry_at": 0}
+                        before_claims[key] = tasks[key]
+                        if durable:
+                            lane = "B09" if pending["lane"] == "B09" else rd_lanes.execution_lane(item["lane"], occupied, assigned)
+                            if lane != "B09":
+                                occupied.add(lane)
+                            worker_id = f"{run}:{lane}" if lane != "B09" else f"{run}:B09:{key[:12]}"
+                            pending |= {"logical_lane": item["lane"], "execution_lane": lane,
+                                        "worker_id": worker_id, "request_id": item["request_id"]}
+                        tasks[key] = tasks[key] | {"status": "REQUESTING", "attempts": pending["attempt"],
+                                                  "pending": pending, "rc_retry_at": 0}
                     persist(tasks, events)
+                    permissions = {}
+                    if durable:
+                        try:
+                            permissions = broker.reserve_window([tasks[item["task_id"]]["pending"] for item in chosen])
+                        except quota.Deferred as error:
+                            if str(error) != "B00_NEXT_PACED_SLOT":
+                                raise
+                            reserve_after = max(broker.clock() + 1000, error.due or 0)
+                            deferrals += 1
+                    changed = False
                     for item in chosen:
                         key = item["task_id"]
-                        job = source.submit(worker, "quota_and_api", item, tasks[key])
-                        pending_jobs[job] = ("quota_and_api", key, None)
+                        if durable:
+                            pending = tasks[key]["pending"]
+                            ticket = permissions.get(pending["grant_id"])
+                            if ticket:
+                                waiting[key] = ticket
+                                assigned[ticket.execution_lane] += 1
+                            elif item["dataset"] in broker.book["denied"]:
+                                tasks[key] = before_claims[key] | {"status": "BLOCKED", "reason": "B00_PROVIDER_AUTHORIZATION_HOLD"}
+                                changed = True
+                            else:
+                                tasks[key] = before_claims[key] | {"retry_after": max(int(time()) + 1, (reserve_after + 999) // 1000)}
+                                changed = True
+                        else:
+                            job = source.submit(worker, "quota_and_api", item, tasks[key])
+                            pending_jobs[job] = ("quota_and_api", key, None)
+                    if durable and changed:
+                        persist(tasks, events)
             if not pending_jobs:
+                if waiting:
+                    sleep(.15)
+                    continue
                 if stopping or all(task["status"] in bronze_ledgers.TERMINAL for task in tasks.values()):
                     break
                 scheduled = [due(task) for task in tasks.values() if task["status"] not in bronze_ledgers.TERMINAL and due(task) > now]
@@ -252,7 +315,7 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
                 if min(scheduled) <= int(time()):
                     record = recover_pending(batch, record, journal, access, int(time()), broker.book, run, except_keys=packed_due)
                 continue
-            completed, _ = wait(pending_jobs, timeout=1, return_when=FIRST_COMPLETED)
+            completed, _ = wait(pending_jobs, timeout=.2 if waiting else 1, return_when=FIRST_COMPLETED)
             if not completed:
                 continue
             while len(completed) < 8:
@@ -276,6 +339,17 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
                     continue
                 if stage == "quota_and_api":
                     outcome, data = response
+                    if outcome["event"] == "PERMIT_NOT_DUE":
+                        waiting[key] = source_info
+                        continue
+                    if durable:
+                        permit = source_info.evidence()
+                        task = task | {"pending": task["pending"] | {"permit": permit}, "rd_execution": permit}
+                    if outcome["event"] == "RESERVED_NOT_SENT":
+                        rb.note_event(events, key, task["pending"], outcome)
+                        tasks[key] = after_failure(item, task, outcome | {"event": "HTTP_ATTEMPT", "retryable": True}, int(time()),
+                                                   outcome.get("retry_at", 0))
+                        continue
                     if outcome["event"] != "NOT_CHARGED":
                         rb.note_event(events, key, task["pending"], outcome)
                         source_sent[task["pending"]["lane"]] += 1
@@ -284,6 +358,8 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
                             measurements[name].append(value)
                     if data is None:
                         tasks[key] = after_failure(item, task, outcome, int(time()), (broker.book["paused"] + 999) // 1000)
+                        if durable and outcome["message"] in rd_contracts.DETERMINISTIC:
+                            rd_contracts.mark_failure(circuit, item, outcome["message"])
                     else:
                         tasks[key] = task | {"pending": task["pending"] | {"expected_page": outcome["page"]}}
                         packed_due[key] = (data, outcome)
@@ -292,11 +368,19 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
                     tasks[key] = rb.apply_result(item, task, source_info, int(time())) | {"rc_retry_at": 0}
                 else:
                     tasks[key] = {k: v for k, v in task.items() if k not in {"reason", "accept_retry_at", "rc_retry_at"}} | {
-                        "status": VERIFIED, "receipt": response}
+                        "status": VERIFIED, "receipt": response | ({"rd_execution": task["rd_execution"]} if task.get("rd_execution") else {})}
             persist(tasks, events)
+    if durable:
+        broker.flush_due(force=True)
+        measurements.update(broker.latencies)
     timing = summarize_timings(measurements)
     result = {"run_id": run, "started_at": started_epoch, "elapsed_seconds": round(monotonic() - started, 3),
               "source_attempts_by_lane": dict(source_sent), "timings": timing,
               "worker_limits": {"normal": max_workers, "uploads": UPLOAD_WORKERS, "acceptance": ACCEPT_WORKERS, "repair": REPAIR_WORKERS},
-              "lane_allocations": plan["lane_allocations"] if plan else {}, "b09_reserved_pct": 5}
+              "lane_allocations": plan["lane_allocations"] if plan else {}, "b09_reserved_pct": 5,
+              "execution_source_attempts": dict(Counter(e["permit"]["execution_lane"] for e in record["state"]["events"]
+                  if e["run"] == run and e.get("source_disposition") == "HTTP_ATTEMPT")),
+              "rolling_reservations": len(broker.book["events"]) if durable else None,
+              "rolling_confirmed_source": sum(e.get("known", False) for e in broker.book["events"]) if durable else None,
+              "window_deferrals": deferrals}
     return advance(journal, record, rc_run_metrics=record["state"].get("rc_run_metrics", {}) | {str(run): result})

@@ -155,6 +155,35 @@ class DriveJournal:
             record = following
         return record
 
+    def read_revisions(self, first, last):
+        """Read the immutable quota tail in parallel, retaining the exact file IDs."""
+        from concurrent.futures import ThreadPoolExecutor
+        from .drive_retry import recovery_policy
+
+        if not (0 <= first <= last and last - first < 96):
+            return {}
+        query = urlencode({"q": f"'{self.parent}' in parents and trashed=false and name contains 'master-'",
+                           "orderBy": "name desc", "pageSize": 100, "fields": "incompleteSearch,files(id,name,parents,shared,trashed,mimeType)"})
+        listing = read_json(f"{BASE}/files?{query}", self.access)
+        if listing.get("incompleteSearch"):
+            return {}
+        names = {self.name(number): number for number in range(first, last + 1)}
+        refs = [(names[info["name"]], info) for info in listing["files"] if info.get("name") in names]
+        if len(refs) != len(names) or len({n for n, _ in refs}) != len(refs):
+            return {}
+
+        def read(entry):
+            number, info = entry
+            require(info.get("parents") == [self.parent] and info.get("shared") is False and
+                    info.get("trashed") is False and info.get("mimeType") == "application/json", "JOURNAL_FILE_IDENTITY")
+            with recovery_policy():
+                raw = json.loads(read_private_file(info["id"], self.access))
+            require(raw["sequence"] == number, "JOURNAL_SEQUENCE")
+            return number, (info["id"], raw)
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            return dict(pool.map(read, refs))
+
 
 def initial_state(manifest):
     return {

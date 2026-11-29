@@ -6,7 +6,7 @@ import gzip
 import json
 from math import isfinite
 
-from .bulk_manifest import check_window
+from .bulk_manifest import RD_SOURCE_VERSION, check_window
 from .integration_pilot import digest, encode
 from .release_rehearsal import RehearsalError, require
 from .v2_registry import check_parameters, key_value, observation_date
@@ -69,6 +69,8 @@ def page_response(item, params, raw):
     dates = [day for row in objects if rule.date_field and (day := observation(rule, row)) is not None]
     latest = last or first if rule.query_mode == "single_day" else last
     outside = sum(bool(first and day < first or latest and day > latest) for day in dates)
+    if item["source_version"] == RD_SOURCE_VERSION:
+        require(not outside and (not rows or len(dates) == len(rows)), "RD_RESPONSE_OUTSIDE_REVISED_WINDOW")
     require(not dates or outside < len(dates) or rule.grain not in {"daily", "daily_observation"},
             "BRONZE_WRONG_RESPONSE_PERIOD")
     fields = sorted({field for row in objects for field in row})

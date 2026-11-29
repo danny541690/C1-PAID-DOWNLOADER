@@ -25,14 +25,21 @@ def query_key(item):
 
 
 def accept_original(batch, item, task, access, reference):
+    from . import rd_upload
+
     key, parent = item["request_id"], item["destination"]
     with operation_scope("B10", key):
         proof, packed_pages = bulk_batch.accepted_proof(batch, item, task, access, reference)
         files = []
         for page, packed in zip(task["pages"], packed_pages, strict=True):
             position = page["position"]
-            file_id = ensure(parent, page_label(item, position), bulk_batch.GZIP, access, packed,
-                             create=True, file_id=item["destination_ids"][position])
+            fixed = item["destination_ids"][position]
+            label = page_label(item, position)
+            if "rd_policy" in batch and len(packed) > rd_upload.THRESHOLD:
+                file_id = rd_upload.resumable(batch["stage"], parent, label, bulk_batch.GZIP, access, packed,
+                                             file_id=fixed, item=item, raw_sha=page["raw_sha"])
+            else:
+                file_id = ensure(parent, label, bulk_batch.GZIP, access, packed, create=True, file_id=fixed)
             raw, actual = bulk_batch.read_blob(file_id, item, access)
             require(actual == packed and digest(raw) == page["raw_sha"], "BRONZE_DRIVE_READBACK_MISMATCH")
             files.append({key: page[key] for key in ("position", "params", "raw_sha", "packed_sha", "raw_bytes", "bytes",

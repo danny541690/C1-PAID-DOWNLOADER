@@ -6,7 +6,7 @@ from datetime import datetime
 from math import ceil
 import json
 import os
-from time import time
+from time import monotonic, time
 
 from . import autonomous_quota as quota, bronze_dispatch, bronze_ledgers, bulk_batch, executable_manifest_v26 as manifest, rc_governance, rc_pipeline, rc_schedule, release_batch
 from .archive import compress_original
@@ -30,6 +30,7 @@ from .v24_coverage import active_snapshot
 from .v25_account import FinMindTransport
 from .v26_acceptance import coverage_inventory
 from .v26_capacity import CapacityGuard, FLOOR, LEDGER_BUFFER, flight_bytes, observed_drive
+from . import rd_contracts, rd_governance, rd_probe, rd_quota, rd_repairs
 
 NAMESPACE = "full_history_v26"
 QUEUE_ORDER = ("certified", "inherited", "normal", "exploration")
@@ -79,6 +80,8 @@ class Runtime:
         self.isolation, self.origin = isolation, origin
         self.capture = authorization.get("policy") == POLICY
         self.rc = authorization.get("rc")
+        self.rd = authorization.get("rd")
+        self._rd_profile = None
         self.legacy_master = legacy_master or master
         self.run = int(os.environ["GITHUB_RUN_ID"])
         self.attempt = int(os.environ["GITHUB_RUN_ATTEMPT"])
@@ -173,6 +176,8 @@ class Runtime:
                 value["release"] == {"id": self.auth["file_id"], "sha256": self.auth["sha256"]}, "V26R_ACTIVE_RELEASE_MISMATCH")
         if self.rc:
             rc_governance.verify_master(self.master, rec, value, self.rc)
+        if self.rd:
+            rd_governance.verify_control(rec, value, self.rd)
         return rec, value
 
     def reserve_directory(self, batch_number, *, create=False):
@@ -202,8 +207,10 @@ class Runtime:
         return observed_drive(self.access)
 
     @contextmanager
-    def transport(self, batch, *, account_view=None):
-        broker = quota.AccountBroker(self.account(), f"{self.run}:{self.attempt}:{CAMPAIGN}", current_view=account_view)
+    def transport(self, batch, *, account_view=None, case_probe=False):
+        broker_type = rd_quota.AccountBroker if self.rd and not case_probe else quota.AccountBroker
+        owner = f"{self.run}:{self.attempt}:{CAMPAIGN}"
+        broker = broker_type(self.account(), owner, current_view=account_view)
         broker.acquire()
         try:
             if self.isolation:
@@ -211,7 +218,14 @@ class Runtime:
 
                 yield FinMindTransport(broker, "isolated-fixture", preflight=False, payload=fixture_provider(batch["items"]))
             else:
-                yield FinMindTransport(broker, os.environ.get("FINMIND_BACKER_TOKEN"), preflight=False)
+                if self.rd and not case_probe:
+                    from functools import partial
+                    from .live_bronze_admission import fetch_native_payload
+
+                    yield FinMindTransport(broker, os.environ.get("FINMIND_BACKER_TOKEN"), preflight=False,
+                                           payload=partial(fetch_native_payload, stream_capture=True))
+                else:
+                    yield FinMindTransport(broker, os.environ.get("FINMIND_BACKER_TOKEN"), preflight=False)
         finally:
             broker.close()
 
@@ -231,19 +245,39 @@ class Runtime:
             batch = json.loads(raw)
         else:
             if self.rc and queue == "normal":
-                selected, start, finish, exhausted, holds = rc_schedule.render(
-                    index, self.sealed.read, control["cursors"][queue], control.get("rc_cursor"),
-                    limit=control.get("active_batch_target", rc_schedule.INITIAL_BATCH),
-                    known_requests=baseline["coverage"]["exact"], captured_at=datetime.now(SNAPSHOT_ZONE).isoformat())
-                completed = set(control.get("rc_repair_done", []))
-                available = [v for v in rc_governance.archived_repairs(self.sealed, self.rc) if v["item"]["request_id"] not in completed]
-                repair = available[:max(1, int(len(selected) * .05))]
-                require(not {v["item"]["request_id"] for v in repair} & {item["request_id"] for item in selected}, "RC_REPAIR_ALREADY_SELECTED")
-                repairs = [v["item"] | {"rc_prior_repair": v["incident"], "legacy_repair": True} for v in repair]
+                target = control.get("active_batch_target", rc_schedule.INITIAL_BATCH)
+                limit = target
+                stamp = datetime.now(SNAPSHOT_ZONE).isoformat()
+                while True:
+                    selected, start, finish, exhausted, holds = rc_schedule.render(
+                        index, self.sealed.read, control["cursors"][queue], control.get("rc_cursor"),
+                        limit=limit, known_requests=baseline["coverage"]["exact"], captured_at=stamp)
+                    if not self.rd:
+                        break
+                    report, witnesses = self._rd_profile
+                    updated = []
+                    for item in selected:
+                        fragments = rd_contracts.adjust(item, witnesses)
+                        if len(fragments) > 1 and bronze_ledgers.known_capture(self.request_index(), item, self.access):
+                            fragments = [item]
+                        updated.extend(fragments)
+                    if len(updated) <= 1008:
+                        selected = updated
+                        break
+                    limit //= 2
+                if self.rd:
+                    repairs, drained = rd_repairs.reconcile(self, control, selected, witnesses, target=target)
+                else:
+                    completed = set(control.get("rc_repair_done", []))
+                    available = [v for v in rc_governance.archived_repairs(self.sealed, self.rc) if v["item"]["request_id"] not in completed]
+                    repair = available[:max(1, int(len(selected) * .05))]
+                    require(not {v["item"]["request_id"] for v in repair} & {item["request_id"] for item in selected}, "RC_REPAIR_ALREADY_SELECTED")
+                    repairs = [v["item"] | {"rc_prior_repair": v["incident"], "legacy_repair": True} for v in repair]
+                    drained = len(repair) == len(available)
                 batch = bulk_batch.prepare_windows(index, repairs + selected, batch_store, self.access, staging,
                     self.resolve_destination, capture=True) | {
                     "v26_cursor": control["cursors"][queue], "v26_next_cursor": control["cursors"][queue],
-                    "rc_cursor": start, "rc_next_cursor": finish, "v26_exhausted": exhausted and len(repair) == len(available),
+                    "rc_cursor": start, "rc_next_cursor": finish, "v26_exhausted": exhausted and drained,
                     "v26_overlap_holds": holds}
             elif queue in {"inherited", "legacy_repair"}:
                 from .bulk_batch import prepare_windows
@@ -269,6 +303,11 @@ class Runtime:
                       "batch_number": control["batch_number"]}
             if self.capture:
                 batch |= {"capture_policy": POLICY, "created_at": int(time())}
+            if self.rd:
+                report, witnesses = self._rd_profile
+                batch["rd_policy"] = {"release_sha256": self.rd["sha256"], "spec_sha256": rd_governance.SPEC_SHA,
+                    "witnesses": witnesses, "initial_circuit": rd_repairs.seed_circuit(
+                        self, control.get("rd_circuit", {}), witnesses, report)}
             fid = write_json(parent, BATCH_NAME, json.loads(encode(batch)), self.access)
         expected_cursor = ({queue + "_offset": control[queue + "_offset"]} if queue in {"inherited", "legacy_repair"}
                            else control["cursors"][queue])
@@ -281,11 +320,15 @@ class Runtime:
                     "RC_BATCH_CURSOR_MISMATCH")
         if not batch_store.head():
             value = bulk_batch.initial(batch)
+            if self.rd:
+                value["rd_circuit"] = batch["rd_policy"]["initial_circuit"]
             if self.capture:
                 self.apply_reuse(batch, value, baseline)
             batch_store.initialize(value)
         control = control | {"active": {"folder_id": parent, "file_id": fid, "sha256": digest(encode(batch)),
                                         "queue": queue, "ordinal": control["batch_number"]}, "wait": None}
+        if self.rd:
+            control["rd_release_sha256"] = self.rd["sha256"]
         rec = advance(self.master, rec, **{NAMESPACE: control})
         return rec, control, batch, batch_store, None
 
@@ -336,6 +379,10 @@ class Runtime:
         capacity = CapacityGuard(self.available)
         batch, store = self.active_batch(current)
         if batch is None:
+            if self.rd:
+                self._rd_profile = rd_probe.profile(self)
+                if self._rd_profile[0] is None:
+                    return {"state": "WAIT_RD_CANARY", "stage": phase}
             rec, current, batch, store, deferred = self.new_batch(rec, current, capacity)
             if batch is None:
                 return {"state": deferred or "COMPLETE", "stage": phase}
@@ -343,7 +390,7 @@ class Runtime:
         if self.rc:
             if all(task["status"] in bronze_ledgers.TERMINAL for task in row["state"]["tasks"].values()):
                 return {"state": "BATCH_READY_FOR_MASTER", "states": count_status(row["state"])}
-            prior = quota.open_book(self.account())
+            prior = quota.open_book(self.account(), parallel=bool(self.rd))
             with self.transport(batch, account_view=prior) as transport:
                 advanced = rc_pipeline.dispatch(batch, row, store, self.access, self.run, transport, capacity,
                     self.resolve_destination, prior_book=prior[1])
@@ -454,6 +501,15 @@ class Runtime:
 
             result["artifacts"].update(rc_ledgers.commit(batch, record, result, folder, self.account(), self.access, master))
             result["rc_final_run"] = record["state"].get("rc_run_metrics", {}).get(str(self.run))
+            if self.rd:
+                acted, fixed = rd_contracts.completed_repairs(batch, record["state"]["tasks"])
+                open_child_failures = Counter(record["state"]["tasks"][item["task_id"]]["status"] for item in batch["items"]
+                    if item.get("rd_repair_parent") and record["state"]["tasks"][item["task_id"]]["status"] in {"REPAIR", "BLOCKED"})
+                result["rd_repair"] = {"acted": acted, "fixed": fixed, "open_child_failures": dict(open_child_failures),
+                                       "circuit": record["state"].get("rd_circuit", {})}
+                value = result["rd_repair"] | {"batch": batch["batch_number"], "execution_sha256": digest(encode(record))}
+                fid = write_json(folder, "B09_REPAIR_RECONCILIATION.json", value, self.access)
+                result["artifacts"]["B09_REPAIR_RECONCILIATION.json"] = {"file_id": fid, "sha256": digest(encode(value))}
         result |= {"manifest_sha256": active["sha256"], "batch_journal_sha256": digest(encode(record)),
                    "batch_number": active["ordinal"], "queue": batch["queue"], "commit_master_sequence": master["sequence"] + 1,
                    "capacity": record["state"].get("capacity_guard")}
@@ -546,6 +602,15 @@ class Runtime:
             next_control["active_batch_target"] = rc_schedule.batch_target(control["active_batch_target"],
                 warnings=warning, saturated=len(batch["items"]) >= control["active_batch_target"] and not summary["b09_records"] and
                 (summary.get("rc_final_run") or {}).get("elapsed_seconds", 3600) < 25 * 60)
+        if getattr(self, "rd", None) and (rd_result := summary.get("rd_repair")):
+            next_control["rd_repairs_acted"] = sorted(set(control.get("rd_repairs_acted", [])) | set(rd_result["acted"]))
+            next_control["rd_repairs_fixed"] = sorted(set(control.get("rd_repairs_fixed", [])) | set(rd_result["fixed"]))
+            next_control["rd_circuit"] = rd_result["circuit"]
+            require(next_control["totals"].get("REPAIR", 0) >= len(rd_result["fixed"]), "RD_REPAIR_PARENT_COUNT")
+            for status, count in rd_result["open_child_failures"].items():
+                next_control["totals"][status] -= count
+            if rd_result["fixed"]:
+                next_control["totals"]["REPAIR"] -= len(rd_result["fixed"])
         if batch["queue"] in {"inherited", "legacy_repair"}:
             offset = batch["queue"] + "_offset"
             next_control[offset] = batch["v26_next_cursor"][offset]
@@ -553,9 +618,11 @@ class Runtime:
             next_control["cursors"] = control["cursors"] | {batch["queue"]: batch["v26_next_cursor"]}
         if batch["v26_exhausted"]:
             next_control["slot"] = control["slot"] + 1
+        began = monotonic()
         updated = advance(self.master, rec, **{NAMESPACE: next_control})
         return {"state": "MASTER_COMMITTED", "master_sequence": updated["sequence"], "verified": verified,
-                "b09_records": summary["b09_records"], "first_batch_verified": ready, "queue": batch["queue"]}
+                "b09_records": summary["b09_records"], "first_batch_verified": ready, "queue": batch["queue"],
+                "master_commit_seconds": round(monotonic() - began, 5)}
 
     def next_action(self, *, check_capacity=True):
         _, current = self.state()
@@ -565,7 +632,7 @@ class Runtime:
             return {"state": bronze_ledgers.close_state(current) if capture else "COMPLETE", "continue_now": False}
         if not current["first_receipt_verified"] and current["slot"] > 0:
             return {"state": "HOLD_ENGINE" if capture else "FIRST_BATCH_UNVERIFIED", "continue_now": False}
-        _, book, _ = quota.open_book(self.account())
+        _, book, _ = quota.open_book(self.account(), parallel=bool(getattr(self, "rd", None)))
         now = int(time())
         batch, store = self.active_batch(current)
         execution = store.head() if batch else None
@@ -607,7 +674,7 @@ def live_runtime(access, sealed, release_file, phase):
             os.environ.get("GITHUB_REPOSITORY") == "danny541690/C1-PAID-DOWNLOADER" and
             os.environ.get("R12R_WORKFLOW_INVOKE") == WORKFLOW, "V26R_OFFICIAL_WORKFLOW_REQUIRED")
     active_id = os.environ.get("R12R_ACTIVE_RELEASE_FILE_ID")
-    rc = os.environ.get("R12R_DEPLOY_REF") in {rc_governance.INITIAL_TAG, rc_governance.TAG}
+    rc = os.environ.get("R12R_DEPLOY_REF") in {rc_governance.INITIAL_TAG, rc_governance.TAG, rd_governance.TAG}
     authorized = rc_governance.verify_deployment(sealed, release_file, active_id, phase) if rc else approval(sealed, release_file, active_id)
     rb_governance.verify_release(sealed, authorized, WORKFLOW)
     if not rc and phase in {"admission", "launch"}:
@@ -627,12 +694,14 @@ def live_runtime(access, sealed, release_file, phase):
         parent = here(f"RELEASE_{release_file}", campaign, access, create=phase == "launch")
         if rc and phase == "admission" and (patch := authorized["rc"]["maintenance"]):
             rc_governance.anchored(master, patch["master"])
+        if phase == "admission" and (rd := authorized.get("rd")):
+            rc_governance.anchored(master, rd["master"])
     bronze = private_path(access, ROOT, "20_BRONZE")
     return Runtime(access, sealed, authorized, parent, master, bronze, legacy_master=old_master)
 
 
 def run_cli(args):
-    if os.environ.get("R12R_DEPLOY_REF") in {rc_governance.INITIAL_TAG, rc_governance.TAG}:
+    if os.environ.get("R12R_DEPLOY_REF") in {rc_governance.INITIAL_TAG, rc_governance.TAG, rd_governance.TAG}:
         with recovery_policy():
             return run_controller(args)
     return run_controller(args)
