@@ -367,7 +367,9 @@ def recovery_location(access, *, prefix="R11_RELEASE_PREFLIGHT", run_id=None, at
 
 
 def read_private_file(file_id, access):
-    return read_drive_bytes(file_id, access, MAX_BYTES + 65536)
+    from .drive_retry import rc_policy
+
+    return read_drive_bytes(file_id, access, 64 * 1024 * 1024 if rc_policy() else MAX_BYTES + 65536)
 
 
 def verify_private_archive():

@@ -23,11 +23,14 @@ TRANSIENT_SOURCE = {"BRONZE_INVALID_JSON", "BRONZE_TRUNCATED_BODY", "TRUNCATED_C
                     "PARTIAL_HTTP_RESPONSE", "IncompleteRead", "EOFError"}
 
 
-def pending_request(batch, item, task, stage_id, now, run):
+def pending_request(batch, item, task, stage_id, now, run, *, attempt_limit=MAX_ATTEMPTS):
     position, attempt = len(task["pages"]), task["attempts"] + 1
-    require(attempt <= MAX_ATTEMPTS, "BRONZE_ATTEMPT_BUDGET")
+    require(attempt <= attempt_limit, "BRONZE_ATTEMPT_BUDGET")
     params = bulk_batch.page_params(item, task["pages"])
-    grant = digest(encode([POLICY, batch["index_sha256"], item["request_id"], position, attempt]))
+    identity = [POLICY, batch["index_sha256"], item["request_id"], position, attempt]
+    if item.get("rc_prior_repair"):
+        identity.append(item["rc_prior_repair"]["error_id"])
+    grant = digest(encode(identity))
     return {"id": stage_id, "params": params, "position": position, "attempt": attempt, "grant_id": grant,
             "run": run, "at": now, "lane": "B09" if attempt > 1 or item.get("legacy_repair") else item["lane"], "lease_until": now + 180}
 
@@ -39,7 +42,7 @@ def page_metadata(item, pending, raw, packed, encoding):
             "raw_bytes": len(raw), "bytes": len(packed), "transport_content_encoding": encoding}
 
 
-def capture(batch, item, pending, access, transport, interrupt):
+def capture_body(item, pending, transport):
     key = item["request_id"]
     with operation_scope(pending["lane"], key):
         try:
@@ -47,33 +50,43 @@ def capture(batch, item, pending, access, transport, interrupt):
         except quota.Deferred as error:
             reason = str(error)
             if reason in {"B00_NEXT_PACED_SLOT", "B00_PROVIDER_AUTHORIZATION_HOLD"}:
-                return {"event": "NOT_CHARGED", "message": reason, "retry_at": ((error.due or 0) + 999) // 1000}
-            return {"event": "UNCERTAIN", "message": reason}
+                return {"event": "NOT_CHARGED", "message": reason, "retry_at": ((error.due or 0) + 999) // 1000}, None
+            return {"event": "UNCERTAIN", "message": reason}, None
         if response is None:
             code = outcome.get("provider_code")
             message = outcome.get("message", outcome["status"])
             retry = code in {402, 429} or outcome["retryable"] or message in TRANSIENT_SOURCE
             return {"event": "HTTP_ATTEMPT", "message": str(message), "provider_code": code, "retryable": retry,
-                    "elapsed_seconds": outcome["elapsed_seconds"]}
+                    "elapsed_seconds": outcome["elapsed_seconds"], "retry_after_header": outcome.get("retry_after"),
+                    "source_error_message": outcome.get("source_error_message")}, None
         raw, encoding = response
         raw_sha = digest(raw)
+        started = monotonic()
         packed, _, _ = compress_original(raw)
+        compressed = monotonic() - started
         try:
             require(outcome.get("raw_sha256") == raw_sha, "BRONZE_TRANSPORT_RAW_SHA")
             page = page_metadata(item, pending, raw, packed, encoding)
         except ValueError as error:
             reason = str(error) if str(error).startswith("BRONZE_") else "BRONZE_QUERY_OR_NATIVE_CONTRACT_INVALID"
             return {"event": "HTTP_ATTEMPT", "message": reason, "raw_sha": raw_sha,
-                    "packed_sha": digest(packed), "retryable": reason in TRANSIENT_SOURCE}
+                    "packed_sha": digest(packed), "retryable": reason in TRANSIENT_SOURCE}, None
+        return {"event": "HTTP_ATTEMPT", "message": "NATIVE_RESPONSE_STAGED", "page": page,
+                "elapsed_seconds": outcome["elapsed_seconds"], "compression_seconds": round(compressed, 5)}, packed
+
+
+def capture(batch, item, pending, access, transport, interrupt):
+    outcome, packed = capture_body(item, pending, transport)
+    if packed is None:
+        return outcome
+    with operation_scope(pending["lane"], item["request_id"]):
         try:
             bulk_batch.stage_blob(batch, item, pending, packed, access)
             if interrupt:
                 raise OSError("isolated interruption after durable upload")
         except (OSError, IncompleteRead, RuntimeError, ValueError):
-            return {"event": "HTTP_ATTEMPT", "message": "STAGING_RESULT_UNCERTAIN", "page": page,
-                    "elapsed_seconds": outcome["elapsed_seconds"]}
-        return {"event": "HTTP_ATTEMPT", "message": "NATIVE_RESPONSE_STAGED", "page": page,
-                "elapsed_seconds": outcome["elapsed_seconds"]}
+            return outcome | {"message": "STAGING_RESULT_UNCERTAIN"}
+        return outcome
 
 
 def add_history(task, pending, outcome, now):

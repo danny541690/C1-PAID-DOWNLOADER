@@ -234,10 +234,13 @@ class AccountBroker:
         state = checkpoint(book) if use_checkpoint else {"format": FORMAT, "account": ACCOUNT, "type": "delta",
                                                          "base": self.base, "change": change}
         # The previous reserved successor ID is the CAS key, including across processes.
-        if not self.journal.append(previous, state):
-            self.closed = True
-            raise Deferred("B00_LOST_CAS")
-        actual = self.journal.load(previous["next_id"], previous["sequence"] + 1)
+        if hasattr(self.journal, "append_and_load"):
+            actual = self.journal.append_and_load(previous, state)
+        else:
+            if not self.journal.append(previous, state):
+                self.closed = True
+                raise Deferred("B00_LOST_CAS")
+            actual = self.journal.load(previous["next_id"], previous["sequence"] + 1)
         if not actual or actual["state"] != state or actual["previous"] != digest(encode(previous)):
             self.closed = True
             raise Deferred("B00_DURABLE_READBACK_UNKNOWN")
@@ -265,6 +268,14 @@ class AccountBroker:
                 self.assert_writer(now)
                 self._append(lease_change(self.book, self.owner, now, release=True))
                 self.closed = True
+
+    def renew_if_needed(self):
+        with self.lock:
+            now = self.clock()
+            lease = self.assert_writer(now)
+            if lease["expires"] - now < 120_000:
+                self._append({"action": "lease", "now": now, "generation": lease["generation"],
+                              "lease": lease | {"expires": now + LEASE_MS}})
 
     def reserve(self, identifier, kind, lane, scope, *, preflight):
         require(kind in TASK_CAPS and lane in LANES and bool(identifier) and bool(scope), "B00_ATTEMPT_BINDING")

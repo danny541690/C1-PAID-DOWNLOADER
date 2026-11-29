@@ -112,7 +112,7 @@ def checkout_sha():
     return subprocess.check_output(["git", "rev-parse", "HEAD"], text=True, timeout=10).strip()
 
 
-def approval(sealed, file_id, active_id):
+def approval(sealed, file_id, active_id, *, expected_commit=None):
     require(ID.fullmatch(file_id or "") and file_id == active_id, "V26R_RELEASE_APPROVAL_REQUIRED")
     access = sealed.access
     folder = ref_root(access, "PRODUCTION_RELEASES")
@@ -125,7 +125,7 @@ def approval(sealed, file_id, active_id):
             value["task_id"] == TASK_ID and value["decision"] == "USER_RELEASE_APPROVED" and
             value["manifest_file_id"] == INDEX_FILE and value["manifest_sha256"] == INDEX_SHA and
             value["readiness_report_file_id"] == BASE_REPORT_FILE and value["readiness_report_sha256"] == BASE_REPORT_SHA and
-            value["baseline_run"] == BASE_RUN and value["code_commit"] == checkout_sha(), "V26R_RELEASE_RECORD_BINDING")
+            value["baseline_run"] == BASE_RUN and value["code_commit"] == (expected_commit or checkout_sha()), "V26R_RELEASE_RECORD_BINDING")
     when = datetime.fromisoformat(value["approved_at"])
     require(when.tzinfo and when <= datetime.now(SNAPSHOT_ZONE) and SHA.fullmatch(value["master_sha256"]),
             "V26R_RELEASE_TIMESTAMP_OR_MASTER_ANCHOR")

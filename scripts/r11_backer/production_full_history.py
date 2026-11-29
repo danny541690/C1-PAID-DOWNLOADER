@@ -8,13 +8,13 @@ import json
 import os
 from time import time
 
-from . import autonomous_quota as quota, bronze_dispatch, bronze_ledgers, bulk_batch, executable_manifest_v26 as manifest, release_batch
+from . import autonomous_quota as quota, bronze_dispatch, bronze_ledgers, bulk_batch, executable_manifest_v26 as manifest, rc_governance, rc_pipeline, rc_schedule, release_batch
 from .archive import compress_original
 from .bronze_capture import POLICY, VERIFIED
 from .bulk_manifest import SNAPSHOT_ZONE, packed_limit
 from .cross_run_ledger import DriveJournal
 from .drive_pilot import ROOT, ensure, find, read_drive_bytes, token
-from .drive_retry import error_class
+from .drive_retry import error_class, recovery_policy
 from .final_readiness_v2 import Context, original, private_path, snapshot
 from .full_release_evidence import (
     BRANCH, CAMPAIGN, INDEX_SHA, WORKFLOW, Sealed, EvidenceStore, actual_receipt_readback, approval,
@@ -78,6 +78,7 @@ class Runtime:
         self.parent, self.master, self.bronze = parent, master, bronze
         self.isolation, self.origin = isolation, origin
         self.capture = authorization.get("policy") == POLICY
+        self.rc = authorization.get("rc")
         self.legacy_master = legacy_master or master
         self.run = int(os.environ["GITHUB_RUN_ID"])
         self.attempt = int(os.environ["GITHUB_RUN_ATTEMPT"])
@@ -155,7 +156,7 @@ class Runtime:
         require(rec is not None, "V26R_MASTER_MISSING")
         value = rec["state"].get(NAMESPACE)
         if value is None:
-            require(allow_launch and digest(encode(self.legacy_master.head())) == self.auth["master_sha256"],
+            require(not self.rc and allow_launch and digest(encode(self.legacy_master.head())) == self.auth["master_sha256"],
                     "V26R_LAUNCH_APPROVAL_OR_ANCHOR")
             carry = self.baseline()
             require(carry["master_sha256"] == self.auth["master_sha256"], "V26R_CARRY_FORWARD_ANCHOR")
@@ -170,6 +171,8 @@ class Runtime:
             rec = advance(self.master, rec, **{NAMESPACE: value})
         require(value["campaign"] == CAMPAIGN and value["manifest_sha256"] == INDEX_SHA and
                 value["release"] == {"id": self.auth["file_id"], "sha256": self.auth["sha256"]}, "V26R_ACTIVE_RELEASE_MISMATCH")
+        if self.rc:
+            rc_governance.verify_master(self.master, rec, value, self.rc)
         return rec, value
 
     def reserve_directory(self, batch_number, *, create=False):
@@ -227,7 +230,22 @@ class Runtime:
             fid, raw = original(self.access, parent, BATCH_NAME)
             batch = json.loads(raw)
         else:
-            if queue in {"inherited", "legacy_repair"}:
+            if self.rc and queue == "normal":
+                selected, start, finish, exhausted, holds = rc_schedule.render(
+                    index, self.sealed.read, control["cursors"][queue], control.get("rc_cursor"),
+                    limit=control.get("active_batch_target", rc_schedule.INITIAL_BATCH),
+                    known_requests=baseline["coverage"]["exact"], captured_at=datetime.now(SNAPSHOT_ZONE).isoformat())
+                completed = set(control.get("rc_repair_done", []))
+                available = [v for v in rc_governance.archived_repairs(self.sealed, self.rc) if v["item"]["request_id"] not in completed]
+                repair = available[:max(1, int(len(selected) * .05))]
+                require(not {v["item"]["request_id"] for v in repair} & {item["request_id"] for item in selected}, "RC_REPAIR_ALREADY_SELECTED")
+                repairs = [v["item"] | {"rc_prior_repair": v["incident"], "legacy_repair": True} for v in repair]
+                batch = bulk_batch.prepare_windows(index, repairs + selected, batch_store, self.access, staging,
+                    self.resolve_destination, capture=True) | {
+                    "v26_cursor": control["cursors"][queue], "v26_next_cursor": control["cursors"][queue],
+                    "rc_cursor": start, "rc_next_cursor": finish, "v26_exhausted": exhausted and len(repair) == len(available),
+                    "v26_overlap_holds": holds}
+            elif queue in {"inherited", "legacy_repair"}:
                 from .bulk_batch import prepare_windows
 
                 offset = queue + "_offset"
@@ -257,6 +275,9 @@ class Runtime:
                 and batch["stage"] == staging and batch["v26_cursor"] == expected_cursor and
                 batch["index_sha256"] == INDEX_SHA and batch["release_sha256"] == self.auth["sha256"],
                 "V26R_BATCH_PLAN_MISMATCH")
+        if self.rc and queue == "normal":
+            require("rc_cursor" in batch and (not control.get("rc_cursor") or batch["rc_cursor"] == control["rc_cursor"]),
+                    "RC_BATCH_CURSOR_MISMATCH")
         if not batch_store.head():
             value = bulk_batch.initial(batch)
             if self.capture:
@@ -294,6 +315,8 @@ class Runtime:
                 "V26R_BATCH_READBACK")
         batch = json.loads(raw)
         store = DriveJournal(here("EXECUTION", parent, self.access, create=False), self.access)
+        if self.rc and not control.get("rc_amendment_sha256"):
+            rc_governance.anchored(store, self.rc["checkpoint"])
         bulk_batch.check_batch(batch, store.head())
         return batch, store
 
@@ -316,6 +339,16 @@ class Runtime:
             if batch is None:
                 return {"state": deferred or "COMPLETE", "stage": phase}
         row = store.head()
+        if self.rc:
+            if all(task["status"] in bronze_ledgers.TERMINAL for task in row["state"]["tasks"].values()):
+                return {"state": "BATCH_READY_FOR_MASTER", "states": count_status(row["state"])}
+            _, prior, _ = quota.open_book(self.account())
+            with self.transport(batch) as transport:
+                advanced = rc_pipeline.dispatch(batch, row, store, self.access, self.run, transport, capacity,
+                    self.resolve_destination, prior_book=prior)
+            return {"state": "BATCH_CHECKPOINTED", "queue": batch["queue"], "batch_number": current["batch_number"],
+                    "states": count_status(advanced["state"]), "rc_metrics": advanced["state"]["rc_run_metrics"][str(self.run)],
+                    "checkpoint_sequence": advanced["sequence"], "capacity": advanced["state"].get("capacity_guard")}
         if self.capture:
             with self.transport(batch) as transport:
                 if transport.broker.book["auth_hold"]:
@@ -378,6 +411,12 @@ class Runtime:
         if batch is None:
             return {"state": "NO_ACTIVE_BATCH"}
         if self.capture:
+            if self.rc:
+                row = store.head()
+                if any(t["status"] not in bronze_ledgers.TERMINAL for t in row["state"]["tasks"].values()):
+                    return {"state": "BATCH_REMAINS_OPEN", "states": count_status(row["state"])}
+                archived = self.commit_capture_receipts(rec, current, batch, row)
+                return self.commit_master(rec, current, batch, archived)
             guard = CapacityGuard(self.available)
             evidence = EvidenceStore(None, self.access, self.auth.get("approved_source_proofs"))
             row = bulk_batch.accept(batch, store.head(), store, self.access, destination=self.resolve_destination,
@@ -409,6 +448,11 @@ class Runtime:
                     result["commit_master_sequence"] == master["sequence"] + 1, "BRONZE_BATCH_RECOVERY_BINDING")
             return result
         result = bronze_ledgers.summarize(batch, record, folder, self.request_index(), self.access, master_sequence=master["sequence"] + 1)
+        if self.rc:
+            from . import rc_ledgers
+
+            result["artifacts"].update(rc_ledgers.commit(batch, record, result, folder, self.account(), self.access, master))
+            result["rc_final_run"] = record["state"].get("rc_run_metrics", {}).get(str(self.run))
         result |= {"manifest_sha256": active["sha256"], "batch_journal_sha256": digest(encode(record)),
                    "batch_number": active["ordinal"], "queue": batch["queue"], "commit_master_sequence": master["sequence"] + 1,
                    "capacity": record["state"].get("capacity_guard")}
@@ -487,6 +531,20 @@ class Runtime:
                                  "reused": control["reused"] + summary["reused_count"],
                                  "unknown_requests": control["unknown_requests"] + summary["request_outcomes_unconfirmed"]})
             next_control["last_batch"]["artifacts"] = summary["artifacts"]
+        if getattr(self, "rc", None):
+            repairs = {item["request_id"] for item in batch["items"] if "rc_prior_repair" in item}
+            if repairs:
+                next_control["rc_repair_done"] = sorted(set(control.get("rc_repair_done", ())) | repairs)
+                require(control["totals"].get("REPAIR", 0) >= len(repairs), "RC_REPAIR_CONTROL_COUNT")
+                remaining_repairs = next_control["totals"]["REPAIR"] - len(repairs)
+                next_control["totals"]["REPAIR"] = remaining_repairs
+            next_control["rc_amendment_sha256"] = self.rc["sha256"]
+            if batch.get("rc_next_cursor"):
+                next_control["rc_cursor"] = batch["rc_next_cursor"]
+            warning = (summary["capacity"] or {}).get("state") == "WARN"
+            next_control["active_batch_target"] = rc_schedule.batch_target(control["active_batch_target"],
+                warnings=warning, saturated=len(batch["items"]) >= control["active_batch_target"] and not summary["b09_records"] and
+                (summary.get("rc_final_run") or {}).get("elapsed_seconds", 3600) < 25 * 60)
         if batch["queue"] in {"inherited", "legacy_repair"}:
             offset = batch["queue"] + "_offset"
             next_control[offset] = batch["v26_next_cursor"][offset]
@@ -501,20 +559,26 @@ class Runtime:
     def next_action(self, *, check_capacity=True):
         _, current = self.state()
         capture = getattr(self, "capture", False)
+        rc = getattr(self, "rc", None)
         if current["slot"] >= len(current["queues"]) and not current["active"]:
             return {"state": bronze_ledgers.close_state(current) if capture else "COMPLETE", "continue_now": False}
         if not current["first_receipt_verified"] and current["slot"] > 0:
             return {"state": "HOLD_ENGINE" if capture else "FIRST_BATCH_UNVERIFIED", "continue_now": False}
         _, book, _ = quota.open_book(self.account())
         now = int(time())
-        if book["auth_hold"]:
+        batch, store = self.active_batch(current)
+        execution = store.head() if batch else None
+        can_commit = bool(rc and execution and all(task["status"] in bronze_ledgers.TERMINAL for task in execution["state"]["tasks"].values()))
+        drive_only = bool(rc and execution and any(task["status"] in {"REQUESTING", "STAGED"} and rc_pipeline.due(task) <= now
+                                                        for task in execution["state"]["tasks"].values()))
+        if can_commit:
+            return {"state": "BATCH_READY_FOR_MASTER", "continue_now": True}
+        if book["auth_hold"] and not drive_only:
             return {"state": "STOP_AUTH", "continue_now": False}
         if book["lease"] and ceil(book["lease"]["expires"] / 1000) > now:
             return {"state": "WAIT_ACCOUNT_LEASE", "retry_at": ceil(book["lease"]["expires"] / 1000), "continue_now": False}
-        if ceil(book["paused"] / 1000) > now:
+        if ceil(book["paused"] / 1000) > now and not drive_only:
             return {"state": "WAIT_PROVIDER", "retry_at": ceil(book["paused"] / 1000), "continue_now": False}
-        batch, store = self.active_batch(current)
-        execution = store.head() if batch else None
         if check_capacity:
             candidates = [2 * packed_limit(item) * item["max_pages"] for item in batch["items"]
                           if execution["state"]["tasks"][item["task_id"]]["status"] == "READY"] if batch else []
@@ -525,7 +589,7 @@ class Runtime:
         if batch:
             tasks = execution["state"]["tasks"]
             terminal = bronze_ledgers.TERMINAL if capture else TERMINAL
-            deadlines = [max(task.get("retry_after", 0), task.get("pending", {}).get("lease_until", 0),
+            deadlines = [rc_pipeline.due(task) if rc else max(task.get("retry_after", 0), task.get("pending", {}).get("lease_until", 0),
                              task.get("comparison", {}).get("retry_at", 0), task.get("accept_retry_at", 0)) for task in tasks.values()
                          if task["status"] not in terminal]
             if deadlines and min(deadlines) > now:
@@ -538,12 +602,14 @@ class Runtime:
 def live_runtime(access, sealed, release_file, phase):
     from . import rb_governance
 
-    authorized = approval(sealed, release_file, os.environ.get("R12R_ACTIVE_RELEASE_FILE_ID"))
     require(os.environ.get("GITHUB_EVENT_NAME") in {"workflow_dispatch", "schedule"} and
             os.environ.get("GITHUB_REPOSITORY") == "danny541690/C1-PAID-DOWNLOADER" and
             os.environ.get("R12R_WORKFLOW_INVOKE") == WORKFLOW, "V26R_OFFICIAL_WORKFLOW_REQUIRED")
+    active_id = os.environ.get("R12R_ACTIVE_RELEASE_FILE_ID")
+    rc = os.environ.get("R12R_DEPLOY_REF") == rc_governance.TAG
+    authorized = rc_governance.verify_deployment(sealed, release_file, active_id, phase) if rc else approval(sealed, release_file, active_id)
     rb_governance.verify_release(sealed, authorized, WORKFLOW)
-    if phase in {"admission", "launch"}:
+    if not rc and phase in {"admission", "launch"}:
         rb_governance.runtime_isolation(sealed, WORKFLOW)
     prior_parent, master_root = management(access, create=False)
     old_master = DriveJournal(master_root, access)
@@ -551,7 +617,7 @@ def live_runtime(access, sealed, release_file, phase):
     require(current and digest(encode(current)) == authorized["master_sha256"],
             "V26R_APPROVED_MASTER_DRIFT")
     parent, master = prior_parent, old_master
-    if phase != "admission":
+    if phase != "admission" or rc:
         campaign = here(CAMPAIGN, prior_parent, access, create=phase == "launch")
         master = DriveJournal(here("B00_MASTER", campaign, access, create=phase == "launch"), access)
         if phase == "launch" and master.head() is None:
@@ -563,6 +629,13 @@ def live_runtime(access, sealed, release_file, phase):
 
 
 def run_cli(args):
+    if os.environ.get("R12R_DEPLOY_REF") == rc_governance.TAG:
+        with recovery_policy():
+            return run_controller(args)
+    return run_controller(args)
+
+
+def run_controller(args):
     access = token()
     sealed = Sealed(access)
     if args.profile == "integration":
@@ -573,6 +646,8 @@ def run_cli(args):
         require(not args.interrupt_after_stage, "V26R_SIMULATION_FLAG_FORBIDDEN")
         target = live_runtime(access, sealed, args.release_file, args.phase)
     if args.phase == "admission":
+        if target.rc:
+            target.state()
         result = {"state": "ADMITTED", "campaign": CAMPAIGN}
         workflow_output("admitted", "true")
     elif args.phase == "accept":

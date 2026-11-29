@@ -405,7 +405,8 @@ def accept_segment(folder, manifest, journal, record, master_journal, master, ac
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("phase", choices=("admission", "launch", "continue", "accept", "next", "resume", "progress",
-                                          "validate-native", "validate-autonomous-quota", "validate-executable-manifest"))
+                                          "validate-native", "validate-autonomous-quota", "validate-executable-manifest",
+                                          "validate-recovery"))
     parser.add_argument("--profile", default="production", choices=("production", "integration"))
     parser.add_argument("--release-file")
     parser.add_argument("--integration-origin", type=int)
@@ -417,6 +418,13 @@ def main():
         from importlib import import_module
 
         import_module(validation[args.phase], __package__).run_job("G06")
+        return
+    if args.phase == "validate-recovery":
+        from .drive_retry import recovery_policy
+        from .rc_qualification import qualify
+
+        with recovery_policy():
+            qualify()
         return
     try:
         from .production_full_history import run_cli

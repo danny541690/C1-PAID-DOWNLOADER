@@ -177,8 +177,12 @@ def context(root, journal, access):
 
 def advance(journal, previous, **changes):
     state = previous["state"] | changes
-    require(journal.append(previous, state), "CONCURRENT_COMMIT")
-    record = until(lambda: journal.load(previous["next_id"], previous["sequence"] + 1), "LEDGER_READBACK")
+    if hasattr(journal, "append_and_load"):
+        record = journal.append_and_load(previous, state)
+        require(record["state"] == state, "CONCURRENT_COMMIT")
+    else:
+        require(journal.append(previous, state), "CONCURRENT_COMMIT")
+        record = until(lambda: journal.load(previous["next_id"], previous["sequence"] + 1), "LEDGER_READBACK")
     require(record["state"] == state, "LEDGER_STATE_CHANGED")
     return record
 

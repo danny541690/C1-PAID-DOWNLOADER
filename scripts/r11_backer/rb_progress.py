@@ -3,7 +3,7 @@
 from datetime import datetime
 import os
 
-from . import autonomous_quota as quota, bronze_ledgers, rb_governance as rb
+from . import autonomous_quota as quota, bronze_ledgers, rb_governance as rb, rc_governance as rc
 from .bronze_capture import POLICY, VERIFIED
 from .bulk_manifest import SNAPSHOT_ZONE
 from .final_readiness_v2 import TASK_ID, private_path
@@ -20,7 +20,9 @@ def publish(runtime):
     access = runtime.access
     master, control = runtime.state()
     action = runtime.next_action()
-    root = rb.version(runtime.sealed)
+    current_rc = getattr(runtime, "rc", None)
+    spec = rc.SPEC_SHA if current_rc else rb.SPEC_SHA
+    root = rc.spec_folder(runtime.sealed) if current_rc else rb.version(runtime.sealed)
     destination = private_path(access, root, "PRODUCTION", create=True)
     ledger, book, _ = quota.open_book(runtime.account())
     counts = control["totals"]
@@ -34,7 +36,7 @@ def publish(runtime):
               "unknown_empty_captures": control["empty_unclassified"], "quality_state": "QUALITY_PENDING"}
     jobs = {row["name"]: {"id": row["id"], "conclusion": row["conclusion"]} for row in GitHub().pages(
         f"/actions/runs/{runtime.run}/attempts/{runtime.attempt}/jobs", "jobs")}
-    value = {"task_id": TASK_ID, "spec_sha256": rb.SPEC_SHA, "policy": POLICY, "campaign": CAMPAIGN,
+    value = {"task_id": TASK_ID, "spec_sha256": spec, "policy": POLICY, "campaign": CAMPAIGN,
         "run_id": runtime.run, "attempt": runtime.attempt, "jobs": jobs, "workflow": WORKFLOW, "commit": checkout_sha(),
         "state": action["state"], "full_download_release": "RELEASED", "release": control["release"],
         "manifest": {"file_id": INDEX_FILE, "sha256": INDEX_SHA, "planned_requests": runtime.sealed.index["planned_request_count"]},
@@ -44,6 +46,16 @@ def publish(runtime):
              "sha256": digest(encode(ledger)), "rolling_limit": book["limit"], "last_rebalance": book["rebalance"]},
         "dispatch": action, "source_attempts_committed": control["source_requests"], "b09_source_attempts_included": control["b09_requests"],
         "reserved_or_source_outcome_unknown": control["unknown_requests"], "recorded_taipei": datetime.now(SNAPSHOT_ZONE).isoformat()}
+    if current_rc:
+        from .production_full_history import count_status
+
+        batch, store = runtime.active_batch(control)
+        active = store.head() if batch else None
+        value["release_amendment"] = {k: current_rc[k] for k in ("file_id", "sha256", "qualification_run")}
+        value["active_download"] = None if active is None else {
+            "batch": batch["batch_number"], "checkpoint": active["sequence"], "sha256": digest(encode(active)),
+            "states": count_status(active["state"]), "run_metrics": active["state"].get("rc_run_metrics", {}).get(str(runtime.run))}
+        value["b00_actual_in_rolling_snapshot"] = sum(x.get("started") is not None for x in book["events"])
     progress = f"PRODUCTION_PROGRESS_{runtime.run}_{runtime.attempt}.json"
     progress_id = write_json(destination, progress, value, access)
     if last and control["first_receipt_verified"] and not any(counts.get(k, 0) for k in ("REUSED",)) and valid == 1:
@@ -55,9 +67,15 @@ def publish(runtime):
         write_json(destination, f"FINAL_DOWNLOAD_REPORT_{runtime.run}_{runtime.attempt}.json", value | {
             "bronze_receipt_rate_of_adjudicated_requests": (valid + reuse) / (valid + reuse + failed) if valid + reuse + failed else None,
             "historical_gap_sources": runtime.baseline().get("b09", {}), "source_originals_are_immutable": True}, access)
-    if last and last["accept_run"] == runtime.run or control["batch_number"] == 0 or action["state"] in bronze_ledgers.FINAL:
-        event = {"task_id": TASK_ID, "spec_sha256": rb.SPEC_SHA, "state": action["state"], "campaign": CAMPAIGN,
+    if current_rc or last and last["accept_run"] == runtime.run or control["batch_number"] == 0 or action["state"] in bronze_ledgers.FINAL:
+        event = {"task_id": TASK_ID, "spec_sha256": spec, "state": action["state"], "campaign": CAMPAIGN,
                  "run_id": runtime.run, "attempt": runtime.attempt, "commit": value["commit"], "master": value["master"],
                  "classification": "EVIDENCE", "progress_file_id": progress_id, "progress_sha256": digest(encode(value))}
-        write_json(runtime.sealed.shared, f"HANDOVER_{TASK_ID}_V2_6_RB_PRODUCTION_{runtime.run}_{runtime.attempt}.json", event, access)
+        version = "RC" if current_rc else "RB"
+        if current_rc:
+            write_json(destination, f"H_HISTORY_{runtime.run}_{runtime.attempt}.json", event | {
+                "jobs": jobs, "active_download": value["active_download"], "paid_http_requests": 0}, access)
+            write_json(destination, f"COVERAGE_REPORT_{runtime.run}_{runtime.attempt}.json",
+                       event | {"counting": states, "latest_batch": last}, access)
+        write_json(runtime.sealed.shared, f"HANDOVER_{TASK_ID}_V2_6_{version}_PRODUCTION_{runtime.run}_{runtime.attempt}.json", event, access)
     return {"state": action["state"], "recorded": True, "master_sequence": master["sequence"], "bronze_receipts": valid}

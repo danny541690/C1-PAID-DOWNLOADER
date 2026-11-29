@@ -103,16 +103,32 @@ class DriveJournal:
         return current if sequence is None else None
 
     def append(self, previous, state):
+        observed = self.append_and_load(previous, state)
+        return observed["state"] == state
+
+    def append_and_load(self, previous, state):
+        from .drive_retry import rc_policy, recovery_policy, retry_read
+
         sequence = previous["sequence"] + 1
         fixed = previous["next_id"]
         body = {"sequence": sequence, "previous": digest(encode(previous)), "next_id": self.new_id(),
                 "state": state}
         # Both contenders POST to the same reserved ID. An existing object is read after a 409.
-        ensure(self.parent, self.name(sequence), "application/json", self.access, encode(body),
-               create=True, file_id=fixed, lookup=False, read_winner=True)
+        def create():
+            return ensure(self.parent, self.name(sequence), "application/json", self.access, encode(body),
+                          create=True, file_id=fixed, lookup=False, read_winner=True)
+
+        if rc_policy() == "shared":
+            def attempt():
+                with recovery_policy(deferred=True):
+                    return create()
+
+            retry_read(attempt, "DRIVE_JOURNAL_COMMIT")
+        else:
+            create()
         observed = until(lambda: self.load(fixed, sequence), "JOURNAL_WRITE_READBACK")
         require(observed["previous"] == body["previous"], "JOURNAL_WRITE_PREDECESSOR")
-        return observed["state"] == state
+        return observed
 
     def head(self):
         """Open the latest private journal version without replaying old batches."""

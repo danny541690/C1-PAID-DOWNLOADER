@@ -13,7 +13,7 @@ from urllib.error import HTTPError
 from . import autonomous_quota as quota, v21_broker, v24_account, v25_contracts
 from .archive import compress_original
 from .cross_run_ledger import DriveJournal
-from .drive_retry import transient
+from .drive_retry import error_message, transient
 from .final_readiness_v2 import ROOT, original, private_path
 from .integration_pilot import digest, encode
 from .live_bronze_admission import fetch_native_payload
@@ -175,7 +175,7 @@ class FinMindTransport:
             retry_after = error.headers.get("Retry-After") if error.headers else None
             retry = code == 408 or 500 <= code < 600
             self.broker.result(grant, started, status=f"HTTP_{code}", code=code, retry_after=retry_after, transient=retry)
-            return {"status": "HTTP_ERROR", "provider_code": code, "retryable": retry,
+            return {"status": "HTTP_ERROR", "provider_code": code, "retryable": retry, "retry_after": retry_after,
                     "elapsed_seconds": round(monotonic() - t0, 4)}, None
         except (OSError, ValueError, RuntimeError, IncompleteRead, EOFError) as error:
             retry = transient(error)
@@ -184,10 +184,10 @@ class FinMindTransport:
             if not message.isascii() or not message.replace("_", "").isupper() or len(message) > 120:
                 message = type(error).__name__
             return {"status": "NETWORK_OR_INVALID_RESPONSE", "classification": type(error).__name__, "retryable": retry,
-                    "message": message, "elapsed_seconds": round(monotonic() - t0, 4)}, None
+                    "message": message, "source_error_message": error_message(error), "elapsed_seconds": round(monotonic() - t0, 4)}, None
         if code:
             self.broker.result(grant, started, status=f"PAYLOAD_{code}", code=code, retry_after=retry_after)
-            return detail | {"status": "PROVIDER_BLOCK", "retryable": False}, None
+            return detail | {"status": "PROVIDER_BLOCK", "retryable": False, "retry_after": retry_after}, None
         # Actual API entitlement depends on the response body. A malformed success never increments the clean streak.
         usable = isinstance(body, dict) and ((body.get("status") == 200 and isinstance(body.get("data"), list))
                   if kind == "data" else (type(body.get("api_request_limit")) is int and type(body.get("user_count")) is int))

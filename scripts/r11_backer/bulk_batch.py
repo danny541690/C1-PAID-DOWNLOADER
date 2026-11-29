@@ -37,7 +37,8 @@ def prepare(index, read, journal, access, stage, destination, *, known_requests=
 
 def prepare_windows(index, windows, journal, access, stage, destination, *, capture=False):
     count = sum(row["max_pages"] for row in windows)
-    file_ids = iter(journal.new_ids(count)) if count else iter(())
+    file_ids = iter(file_id for start in range(0, count, 1000)
+                    for file_id in journal.new_ids(min(count - start, 1000)))
     folders = {}
     items = []
     verify_private_folder(stage, access)

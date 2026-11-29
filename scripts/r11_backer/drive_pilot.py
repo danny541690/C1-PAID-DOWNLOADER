@@ -14,7 +14,7 @@ from urllib.request import Request, build_opener
 from uuid import uuid4
 
 from .archive import archive_plan, compress_original
-from .drive_retry import ATTEMPTS, log_attempt, retry_read, transient
+from .drive_retry import ATTEMPTS, RetryDue, log_attempt, rc_policy, retry_read, transient
 from .live_preflight import NoRedirect, read_json
 
 BASE = "https://www.googleapis.com/drive/v3"
@@ -64,7 +64,8 @@ def read_drive_bytes(file_id, access, limit):
 def _resolve_create(parent, name, file_id, access, failure):
     # A POST with uncertain result is never repeated here. Read only the reserved object
     # or, for older callers, a single private child at the exact requested path.
-    for attempt in range(ATTEMPTS):
+    attempts = 1 if rc_policy() else ATTEMPTS
+    for attempt in range(attempts):
         try:
             item = (read_json(f"{BASE}/files/{file_id}?fields={FIELDS}", access) if file_id is not None
                     else find(parent, name, access))
@@ -74,8 +75,12 @@ def _resolve_create(parent, name, file_id, access, failure):
             item = None
         if item is not None:
             return item
-        if attempt + 1 < ATTEMPTS:
+        if attempt + 1 < attempts:
             sleep(2 ** attempt)
+    if rc_policy() and transient(failure):
+        from time import time
+
+        raise RetryDue("DRIVE_CREATE_READBACK", failure, time()) from failure
     raise failure
 
 
@@ -84,7 +89,18 @@ def ensure(parent, name, mime, access, content=None, *, create, file_id=None, lo
         raise ValueError("a direct create needs a reserved Drive ID")
     if read_winner and (lookup or file_id is None):
         raise ValueError("content check can only be deferred for a reserved journal successor")
-    existing = find(parent, name, access) if lookup else None
+    def by_id():
+        try:
+            return read_json(f"{BASE}/files/{file_id}?fields={FIELDS}", access)
+        except HTTPError as error:
+            if error.code != 404:
+                raise
+            return None
+
+    existing = by_id() if rc_policy() and file_id is not None else None
+    if existing is None and lookup:
+        existing = find(parent, name, access)
+    adopted = existing is not None
     uncertain = False
     if existing is None:
         if not create:
@@ -125,7 +141,7 @@ def ensure(parent, name, mime, access, content=None, *, create, file_id=None, lo
         or (file_id is not None and existing["id"] != file_id)
     ):
         raise RuntimeError("Drive child readback identity mismatch")
-    if uncertain and content is not None and not read_winner:
+    if (uncertain or adopted and rc_policy() and file_id is not None) and content is not None and not read_winner:
         if read_drive_bytes(existing["id"], access, len(content)) != content:
             raise RuntimeError("Drive child readback content mismatch")
     return existing["id"]
