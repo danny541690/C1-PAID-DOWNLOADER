@@ -30,7 +30,7 @@ from .v24_coverage import active_snapshot
 from .v25_account import FinMindTransport
 from .v26_acceptance import coverage_inventory
 from .v26_capacity import CapacityGuard, FLOOR, LEDGER_BUFFER, flight_bytes, observed_drive
-from . import rd_contracts, rd_governance, rd_probe, rd_quota, rd_repairs
+from . import rd_balance_probe, rd_contracts, rd_governance, rd_large, rd_probe, rd_quota, rd_repairs
 
 NAMESPACE = "full_history_v26"
 QUEUE_ORDER = ("certified", "inherited", "normal", "exploration")
@@ -329,6 +329,8 @@ class Runtime:
                                         "queue": queue, "ordinal": control["batch_number"]}, "wait": None}
         if self.rd:
             control["rd_release_sha256"] = self.rd["sha256"]
+            if stream := self.rd.get("stream"):
+                control["rd_stream_sha256"] = stream["sha256"]
         rec = advance(self.master, rec, **{NAMESPACE: control})
         return rec, control, batch, batch_store, None
 
@@ -355,6 +357,11 @@ class Runtime:
                             "request_id": item["request_id"], "existing_request_id": receipt["request_id"],
                             "receipt_id": receipt["receipt_id"], "file_id": receipt["file_id"],
                             "raw_sha256": receipt["proof"]["raw_sha"], "gzip_sha256": receipt["proof"]["packed_sha"]}
+                elif getattr(self, "rd", None) and rd_large.enabled(item):
+                    witness = self._rd_profile[1].get(item["dataset"], {}).get("reusable_capture")
+                    if witness and witness["query"] == item["parameters"]:
+                        value["tasks"][item["task_id"]] |= {"status": "STAGED", "pages": [witness["page"]],
+                            "rd_external_stage": {k: witness[k] for k in ("parent", "name", "file_id", "reservation_id")}}
 
     def active_batch(self, control):
         active = control["active"]
@@ -390,6 +397,12 @@ class Runtime:
                 self._rd_profile = rd_probe.profile(self)
                 if self._rd_profile[0] is None:
                     return {"state": "WAIT_RD_CANARY", "stage": phase}
+                if self.rd.get("stream"):
+                    observation, witness = rd_balance_probe.profile(self)
+                    if observation is None:
+                        return {"state": "WAIT_RD_STREAM_CANARY", "stage": phase}
+                    if witness:
+                        self._rd_profile[1][rd_contracts.BALANCE] = witness
             rec, current, batch, store, deferred = self.new_batch(rec, current, capacity)
             if batch is None:
                 return {"state": deferred or "COMPLETE", "stage": phase}
@@ -510,9 +523,13 @@ class Runtime:
             result["rc_final_run"] = record["state"].get("rc_run_metrics", {}).get(str(self.run))
             if self.rd:
                 acted, fixed = rd_contracts.completed_repairs(batch, record["state"]["tasks"])
+                parent_states = {parent["request_id"]: parent.get("original_status", "REPAIR") for item in batch["items"]
+                                 if (parent := item.get("rd_repair_parent"))}
+                fixed_states = Counter(parent_states[parent] for parent in fixed)
                 open_child_failures = Counter(record["state"]["tasks"][item["task_id"]]["status"] for item in batch["items"]
                     if item.get("rd_repair_parent") and record["state"]["tasks"][item["task_id"]]["status"] in {"REPAIR", "BLOCKED"})
-                result["rd_repair"] = {"acted": acted, "fixed": fixed, "open_child_failures": dict(open_child_failures),
+                result["rd_repair"] = {"acted": acted, "fixed": fixed, "fixed_previous_states": dict(fixed_states),
+                                       "open_child_failures": dict(open_child_failures),
                                        "circuit": record["state"].get("rd_circuit", {})}
                 value = result["rd_repair"] | {"batch": batch["batch_number"], "execution_sha256": digest(encode(record))}
                 fid = write_json(folder, "B09_REPAIR_RECONCILIATION.json", value, self.access)
@@ -613,11 +630,12 @@ class Runtime:
             next_control["rd_repairs_acted"] = sorted(set(control.get("rd_repairs_acted", [])) | set(rd_result["acted"]))
             next_control["rd_repairs_fixed"] = sorted(set(control.get("rd_repairs_fixed", [])) | set(rd_result["fixed"]))
             next_control["rd_circuit"] = rd_result["circuit"]
-            require(next_control["totals"].get("REPAIR", 0) >= len(rd_result["fixed"]), "RD_REPAIR_PARENT_COUNT")
             for status, count in rd_result["open_child_failures"].items():
                 next_control["totals"][status] -= count
-            if rd_result["fixed"]:
-                next_control["totals"]["REPAIR"] -= len(rd_result["fixed"])
+            for status, count in rd_result.get("fixed_previous_states", {"REPAIR": len(rd_result["fixed"])}).items():
+                require(next_control["totals"].get(status, 0) >= count, "RD_REPAIR_PARENT_COUNT")
+                if count:
+                    next_control["totals"][status] -= count
         if batch["queue"] in {"inherited", "legacy_repair"}:
             offset = batch["queue"] + "_offset"
             next_control[offset] = batch["v26_next_cursor"][offset]
@@ -681,7 +699,7 @@ def live_runtime(access, sealed, release_file, phase):
             os.environ.get("GITHUB_REPOSITORY") == "danny541690/C1-PAID-DOWNLOADER" and
             os.environ.get("R12R_WORKFLOW_INVOKE") == WORKFLOW, "V26R_OFFICIAL_WORKFLOW_REQUIRED")
     active_id = os.environ.get("R12R_ACTIVE_RELEASE_FILE_ID")
-    rc = os.environ.get("R12R_DEPLOY_REF") in {rc_governance.INITIAL_TAG, rc_governance.TAG, rd_governance.TAG}
+    rc = os.environ.get("R12R_DEPLOY_REF") in {rc_governance.INITIAL_TAG, rc_governance.TAG, rd_governance.TAG, rd_governance.STREAM_TAG}
     authorized = rc_governance.verify_deployment(sealed, release_file, active_id, phase) if rc else approval(sealed, release_file, active_id)
     rb_governance.verify_release(sealed, authorized, WORKFLOW)
     if not rc and phase in {"admission", "launch"}:
@@ -703,12 +721,14 @@ def live_runtime(access, sealed, release_file, phase):
             rc_governance.anchored(master, patch["master"])
         if phase == "admission" and (rd := authorized.get("rd")):
             rc_governance.anchored(master, rd["master"])
+            if stream := rd.get("stream"):
+                rc_governance.anchored(master, stream["master"])
     bronze = private_path(access, ROOT, "20_BRONZE")
     return Runtime(access, sealed, authorized, parent, master, bronze, legacy_master=old_master)
 
 
 def run_cli(args):
-    if os.environ.get("R12R_DEPLOY_REF") in {rc_governance.INITIAL_TAG, rc_governance.TAG, rd_governance.TAG}:
+    if os.environ.get("R12R_DEPLOY_REF") in {rc_governance.INITIAL_TAG, rc_governance.TAG, rd_governance.TAG, rd_governance.STREAM_TAG}:
         with recovery_policy():
             return run_controller(args)
     return run_controller(args)

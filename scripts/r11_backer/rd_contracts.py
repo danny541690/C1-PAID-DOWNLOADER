@@ -45,10 +45,12 @@ def revised(item, params, witness, *, repair=None):
     rule = NativeContract(**item["native_contract"])
     provenance = {"witness_file_id": witness["file_id"], "witness_sha256": witness["sha256"],
                   "dataset": dataset, "revision": witness["revision"], "parent_request_id": item["request_id"]}
+    large = witness["revision"] == "MARKET_DAY_LARGE_STREAM"
     change = bulk_manifest.compile_window(rule=rule, mode=item["mode"], params=params, lane=item["lane"],
-              venue=item["market"], version=bulk_manifest.RD_SOURCE_VERSION, completeness=item["completeness"],
+              venue=item["market"], version=bulk_manifest.RD_LARGE_VERSION if large else bulk_manifest.RD_SOURCE_VERSION,
+              completeness=item["completeness"],
               coverage=item["coverage"]["native_observations"], evidence=item["evidence"] | {"rd_contract": provenance},
-              raw_limit=item["raw_limit"], max_pages=item["max_pages"], capture=item["capture_at"],
+              raw_limit=bulk_manifest.RD_LARGE_RAW if large else item["raw_limit"], max_pages=item["max_pages"], capture=item["capture_at"],
               legacy_query=item.get("legacy_query_key"))
     return change | {"rd_parent_request_id": item["request_id"], "rd_contract": provenance} | ({"rd_repair_parent": repair} if repair else {})
 
@@ -67,7 +69,7 @@ def adjust(item, witnesses, *, repair=None):
     params = item["parameters"]
     if not witness:
         return [item]
-    if witness["revision"] == "MARKET_DAY_EXPLICIT" and item["mode"] == "MARKET_DAY" and "end_date" not in params:
+    if witness["revision"] in {"MARKET_DAY_EXPLICIT", "MARKET_DAY_LARGE_STREAM"} and item["mode"] == "MARKET_DAY" and "end_date" not in params:
         return [revised(item, params | {"end_date": params["start_date"]}, witness, repair=repair)]
     if witness["revision"] == "ENTITY_RANGE_180_DAYS" and item["mode"] == "ENTITY_RANGE":
         parts = list(split_dates(params["start_date"], params["end_date"]))

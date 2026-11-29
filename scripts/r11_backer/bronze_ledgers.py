@@ -25,10 +25,12 @@ def query_key(item):
 
 
 def accept_original(batch, item, task, access, reference):
-    from . import rd_upload
+    from . import rd_large, rd_upload
 
     key, parent = item["request_id"], item["destination"]
     with operation_scope("B10", key):
+        if rd_large.enabled(item):
+            return rd_large.receipt(batch, item, task, access)
         proof, packed_pages = bulk_batch.accepted_proof(batch, item, task, access, reference)
         files = []
         for page, packed in zip(task["pages"], packed_pages, strict=True):
@@ -118,9 +120,24 @@ def known_capture(parent, item, access):
         return None
     value = read_json_file(parent, name, access)
     from .full_release_evidence import actual_receipt_readback
+    from . import rd_large
 
     require(value["query_key"] == query_key(value["item"]) == query_key(item), "BRONZE_EXISTING_QUERY_IDENTITY")
-    actual_receipt_readback(value["item"], value["receipt"], access)
+    saved = value["item"]
+    receipt = value["receipt"]
+    if rd_large.enabled(saved):
+        require(len(receipt["files"]) == 1 and receipt["request_id"] == saved["request_id"] and
+                receipt["contract_version"] == saved["contract_version"], "RD_STREAM_EXISTING_RECEIPT_BINDING")
+        first = receipt["files"][0]
+        packed, shape = rd_large.readback(saved["destination"], page_label(saved, 0), first["file_id"], saved, access)
+        try:
+            require(first["raw_sha"] == shape["raw_sha"] and first["packed_sha"] == packed.gzip_sha and
+                    receipt["receipt_id"] == receipt_id(saved["request_id"], [first["file_id"]], [first["raw_sha"]],
+                                                        [first["packed_sha"]]), "RD_STREAM_EXISTING_RECEIPT_SHA")
+        finally:
+            packed.close()
+    else:
+        actual_receipt_readback(saved, receipt, access)
     return value["receipt"]
 
 

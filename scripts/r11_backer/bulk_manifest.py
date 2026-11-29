@@ -68,8 +68,8 @@ def coverage_id(dataset, version, evidence):
     return digest(encode([dataset, version, evidence["subject"], evidence["native_key"]]))
 
 
-def adapt_rule(rule, mode, raw_limit):
-    require(mode in MODES and type(raw_limit) is int and 0 < raw_limit <= MAX_RAW, "UNSUPPORTED_MODE_OR_CAPACITY")
+def adapt_rule(rule, mode, raw_limit, *, cap=MAX_RAW):
+    require(mode in MODES and type(raw_limit) is int and 0 < raw_limit <= cap, "UNSUPPORTED_MODE_OR_CAPACITY")
     allowed = {"dataset"} if mode == "SNAPSHOT" else {"dataset", "start_date", "end_date"}
     required = {"dataset"} if mode == "SNAPSHOT" else {"dataset", "start_date"}
     if mode != "SNAPSHOT" and "data_id" in rule.allowed_parameters and mode in {"ENTITY_RANGE", "SERIES_RANGE", "EVENT_RANGE"}:
@@ -84,6 +84,8 @@ def adapt_rule(rule, mode, raw_limit):
 
 
 RD_SOURCE_VERSION = "FinMind_v4_native_history_v26_rd1"
+RD_LARGE_VERSION = "FinMind_v4_native_history_v26_rd_balance_large"
+RD_LARGE_RAW = 64 * 1024 * 1024
 
 
 def compile_window(*, rule, mode, params, lane, venue, version, completeness, coverage, evidence,
@@ -91,8 +93,12 @@ def compile_window(*, rule, mode, params, lane, venue, version, completeness, co
     """Build a task-shaped manifest row compatible with B01–B10."""
     from .v2_registry import check_parameters
 
-    active = adapt_rule(rule, mode, raw_limit)
-    if version == RD_SOURCE_VERSION:
+    large = version == RD_LARGE_VERSION
+    if large:
+        require(rule.dataset == "TaiwanStockBalanceSheet" and mode == "MARKET_DAY" and max_pages == 1 and
+                not rule.page_field and raw_limit == RD_LARGE_RAW, "RD_LARGE_NATIVE_SCOPE")
+    active = adapt_rule(rule, mode, raw_limit, cap=RD_LARGE_RAW if large else MAX_RAW)
+    if version in {RD_SOURCE_VERSION, RD_LARGE_VERSION}:
         from .rd_contracts import BOUND_DAY, OPTIONS
 
         require(mode == "MARKET_DAY" and rule.dataset in BOUND_DAY or mode == "ENTITY_RANGE" and rule.dataset == OPTIONS,
@@ -101,7 +107,7 @@ def compile_window(*, rule, mode, params, lane, venue, version, completeness, co
     deferred = completeness.get("method") == "deferred_source_reconciliation"
     boundary_probe = deferred and completeness.get("planned_class") == "EXPLORATION"
     require(active.grain in ALLOWED_GRAINS and (re.fullmatch(r"B0[1-8]", lane) or boundary_probe and lane == "B09") and type(max_pages) is int and
-            1 <= max_pages <= MAX_PAGES and raw_limit * max_pages <= MAX_GROUP_RAW and
+            1 <= max_pages <= MAX_PAGES and raw_limit * max_pages <= (RD_LARGE_RAW if large else MAX_GROUP_RAW) and
             (max_pages == 1 or bool(active.page_field)), "UNSUPPORTED_NATIVE_WINDOW")
     first, last = check_parameters(active, params)
     if mode == "SNAPSHOT":
@@ -117,7 +123,7 @@ def compile_window(*, rule, mode, params, lane, venue, version, completeness, co
         require(completeness.get("native_universe") == "FULL_RESPONSE_SCOPE", "MARKET_COMPLETENESS_SCOPE")
     method = completeness.get("method")
     require((method in {"expected_keys", "expected_multiset", "split_reconciliation", "confirmed_empty"} or
-             deferred and version in {"FinMind_v4_native_history_v26", RD_SOURCE_VERSION} and
+             deferred and version in {"FinMind_v4_native_history_v26", RD_SOURCE_VERSION, RD_LARGE_VERSION} and
              completeness.get("verifier") in {"PROVIDER_SPLIT", "OFFICIAL_EXPECTED_KEYS", "OFFICIAL_ROW_MULTISET"}) and
             evidence, "INDEPENDENT_WINDOW_EVIDENCE_REQUIRED")
     require(method != "confirmed_empty" or (active.grain in {"event", "event_interval"} and

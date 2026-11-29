@@ -43,11 +43,14 @@ def page_metadata(item, pending, raw, packed, encoding):
 
 
 def capture_body(item, pending, transport, *, ticket=None):
+    from . import rd_large
+
     key = item["request_id"]
+    large = rd_large.enabled(item)
     with operation_scope(pending["lane"], key):
         try:
             outcome, response = transport.fetch(pending["params"], item["raw_limit"], identifier=pending["grant_id"], lane=pending["lane"],
-                                                **({"ticket": ticket} if ticket else {}))
+                                                **({"ticket": ticket} if ticket else {}), **({"large_item": item} if large else {}))
         except quota.Deferred as error:
             reason = str(error)
             if reason in {"B00_NEXT_PACED_SLOT", "B00_PROVIDER_AUTHORIZATION_HOLD"}:
@@ -64,6 +67,15 @@ def capture_body(item, pending, transport, *, ticket=None):
             return {"event": "HTTP_ATTEMPT", "message": str(message), "provider_code": code, "retryable": retry,
                     "elapsed_seconds": outcome["elapsed_seconds"], "retry_after_header": outcome.get("retry_after"),
                     "source_error_message": outcome.get("source_error_message")}, None
+        if large:
+            packed, layout = response
+            try:
+                page = rd_large.page(item, pending, packed, layout)
+            except ValueError:
+                packed.close()
+                raise
+            return {"event": "HTTP_ATTEMPT", "message": "NATIVE_RESPONSE_STAGED", "page": page,
+                    "elapsed_seconds": outcome["elapsed_seconds"], "compression_seconds": round(packed.compression, 5)}, packed
         raw, encoding, *compressed_body = response
         raw_sha = digest(raw)
         started = monotonic()

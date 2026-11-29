@@ -9,7 +9,10 @@ from .integration_pilot import digest, encode
 from .release_rehearsal import require
 
 TAG = "refs/tags/r12-v26rd-production"
+STREAM_TAG = "refs/tags/r12-v26rd-production-p1"
 BRANCH = "codex/r12-v26rd"
+STREAM_BRANCH = "codex/r12-v26rd-streaming"
+PRIMARY = "b7baeeb069d6176393baa24de4698036b06d0dd1"
 PREVIOUS = "d611496b690dc8e75180d734c3ac2a4982e2de9c"
 SPEC_SHA = "1b3f5e631dff2e831d55ff0db2eba0d95088f423eb5ff0d59352eff2b266743a"
 SPEC = "RD_AUTHORIZATION_SPEC.md"
@@ -17,6 +20,8 @@ REPORT = "RD_TEST_REPORT.json"
 AMENDMENT = f"R12_1_V26_RD_CONTINUATION_{SPEC_SHA[:16]}.json"
 PROBES = "RD_CANARY_PLAN.json"
 REPAIRS = "RD_B09_REPAIR_ROSTER.json"
+STREAM_REPORT = "RD_STREAM_TEST_REPORT.json"
+STREAM_REPAIRS = "RD_STREAM_ADDITIONAL_REPAIRS.json"
 
 
 def spec_folder(sealed):
@@ -63,3 +68,36 @@ def verify_control(record, control, rd):
         anchor = rd["master"]
         require(record["sequence"] == anchor["sequence"] and digest(encode(record)) == anchor["sha256"] and
                 control["active"] is None, "RD_REQUIRES_COMMITTED_RC_BOUNDARY")
+    if supplement := rd.get("stream"):
+        if value := control.get("rd_stream_sha256"):
+            require(value == supplement["sha256"], "RD_STREAM_ACTIVE_RELEASE_CHANGED")
+        else:
+            anchor = supplement["master"]
+            require(record["sequence"] == anchor["sequence"] and digest(encode(record)) == anchor["sha256"] and
+                    control["active"] is None, "RD_STREAM_REQUIRES_COMMITTED_BOUNDARY")
+
+
+def stream_name(commit):
+    return f"R12_1_V26_RD_STREAM_CONTINUATION_{commit[:16]}.json"
+
+
+def stream_approval(sealed, github, folder, principal, commit):
+    fid, raw = original(sealed.access, folder, stream_name(commit))
+    value = json.loads(raw)
+    require(value["decision"] == "USER_APPROVED_RD_LARGE_NATIVE_CONTINUATION" and value["task_id"] == TASK_ID and
+            value["campaign"] == CAMPAIGN and value["scope"] == "RESUME_EXISTING_CAMPAIGN" and value["spec_sha256"] == SPEC_SHA and
+            value["manifest_sha256"] == INDEX_SHA and value["previous_commit"] == PRIMARY == principal["commit"] and value["commit"] == commit and
+            value["parent"] == {"file_id": principal["file_id"], "sha256": principal["sha256"]} and
+            value["master"]["folder_id"] == principal["master"]["folder_id"] and
+            value["master"]["sequence"] >= principal["master"]["sequence"], "RD_STREAM_RELEASE_CHAIN")
+    when = datetime.fromisoformat(value["approved_at"])
+    require(when.tzinfo and when <= datetime.now(when.tzinfo), "RD_STREAM_APPROVAL_TIMESTAMP")
+    run = github.json(f"/actions/runs/{int(value['qualification_run'])}")
+    require(run["conclusion"] == "success" and run["head_sha"] == commit and
+            run["path"].split("@", 1)[0].endswith(f"/{WORKFLOW}"), "RD_STREAM_QUALIFICATION_RUN")
+    directory = private_path(sealed.access, principal["evidence_folder_id"], f"{run['id']}_{run['run_attempt']}")
+    proof = document(sealed, directory, STREAM_REPORT, value["qualification_report"])
+    require(proof["state"] == "READY_FOR_RD_STREAM_RESUME" and proof["spec_sha256"] == SPEC_SHA and
+            proof["run_id"] == run["id"] and proof["commit"] == commit and proof["tests"] >= 6 and
+            not proof["paid_api_requests"] and proof["streamed_raw_bytes"] > 24 * 1024**2, "RD_STREAM_QUALIFICATION_EVIDENCE")
+    return value | {"file_id": fid, "sha256": digest(raw)}

@@ -80,6 +80,8 @@ def rows_for(batch, execution, result):
             ledger["revised_from_request"] = item.get("rd_parent_request_id")
             if task.get("rd_capture_reuse"):
                 ledger["capture_reuse"] = task["rd_capture_reuse"]
+            if task.get("rd_external_stage"):
+                ledger["capture_reuse"] = {"state": "COVERED_BY_EXISTING_CAPTURE", **task["rd_external_stage"]}
         if lane in LANES:
             artifacts[f"{lane}_LEDGER.json"]["tasks"][key] = ledger
         else:

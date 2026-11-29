@@ -7,6 +7,7 @@ from time import monotonic, sleep, time
 from urllib.error import HTTPError
 
 from . import autonomous_quota as quota, bronze_dispatch as rb, bronze_ledgers, bulk_batch, rd_contracts, rd_lanes, rd_quota
+from . import rd_large
 from .bronze_capture import VERIFIED
 from .bulk_manifest import packed_limit
 from .drive_retry import RC_ATTEMPTS, RC_DELAY_SECONDS, RetryDue, deadline, error_class, error_message, operation_scope, recovery_policy, transient
@@ -71,10 +72,18 @@ def recover_pending(batch, record, journal, access, now, book, run, *, except_ke
         pending, item = task["pending"], original[key]
         with recovery_policy(deferred=True), operation_scope("B09", key):
             try:
-                raw, packed = bulk_batch.read_stage(batch, item, pending, access)
                 witness = pending.get("expected_page")
-                page = rb.page_metadata(item, pending, raw, packed,
-                                        witness["transport_content_encoding"] if witness else "UNKNOWN_AFTER_INTERRUPTION")
+                encoding = witness["transport_content_encoding"] if witness else "UNKNOWN_AFTER_INTERRUPTION"
+                if rd_large.enabled(item):
+                    capture, shape = rd_large.readback(batch["stage"], bulk_batch.stage_name(item, pending), pending["id"], item, access)
+                    try:
+                        capture.encoding = encoding
+                        page = rd_large.page(item, pending, capture, shape)
+                    finally:
+                        capture.close()
+                else:
+                    raw, packed = bulk_batch.read_stage(batch, item, pending, access)
+                    page = rb.page_metadata(item, pending, raw, packed, encoding)
                 require(not witness or witness == page, "BRONZE_STAGE_RECOVERY_SHA")
             except HTTPError as error:
                 if error.code == 404:
@@ -166,6 +175,11 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
     def counts():
         return Counter(stage for stage, _, _ in pending_jobs.values())
 
+    def release_buffer(key):
+        entry = packed_due.pop(key, None)
+        if entry and rd_large.enabled(items[key]):
+            entry[0].close()
+
     def paced_worker(item, task, ticket):
         while True:
             result = worker("quota_and_api", item, task, ticket)
@@ -222,12 +236,15 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
                     pending_jobs[job] = ("drive_upload_readback", key, source_info)
                     running["drive_upload_readback"] += 1
                     busy.add(key)
+            large_accept = any(stage == "acceptance" and rd_large.enabled(items[key]) for stage, key, _ in pending_jobs.values())
             for key, task in tasks.items():
                 if running["acceptance"] >= ACCEPT_WORKERS:
                     break
                 if key in busy or task["status"] != "STAGED" or due(task) > now or stopping:
                     continue
                 item = items[key]
+                if rd_large.enabled(item) and large_accept:
+                    continue
                 if not capacity.check(0, sum(page["bytes"] for page in task["pages"]), reserve=True)["can_admit"]:
                     break
                 anchor = item["anchor_month"]
@@ -237,6 +254,7 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
                 job = acceptance.submit(worker, "acceptance", item, task)
                 pending_jobs[job] = ("acceptance", key, None)
                 running["acceptance"] += 1
+                large_accept |= rd_large.enabled(item)
                 busy.add(key)
             if (not stopping and not broker.book["auth_hold"] and broker.book["paused"] <= broker.clock() and
                     (not durable or not broker.tickets and broker.clock() >= reserve_after)):
@@ -253,11 +271,14 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
                 size = sum(len(value[0]) for value in packed_due.values()) + sum(
                     items[key]["raw_limit"] for stage, key, _ in pending_jobs.values() if stage == "quota_and_api")
                 chosen = []
+                large_open = any(rd_large.enabled(items[key]) for key in set(packed_due) | busy)
                 for item in choice:
                     if slots == 0:
                         break
                     key = item["task_id"]
                     if key in busy or due(tasks[key]) > now:
+                        continue
+                    if rd_large.enabled(item) and large_open:
                         continue
                     repair = bool(tasks[key]["attempts"] or item.get("legacy_repair") or item["lane"] == "B09")
                     if repair_only and not item.get("legacy_repair") and not tasks[key].get("attempts"):
@@ -270,6 +291,7 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
                     if size + item["raw_limit"] > MEMORY_LIMIT or not check["can_admit"]:
                         continue
                     chosen.append(item)
+                    large_open |= rd_large.enabled(item)
                     active_repair += int(repair)
                     size += item["raw_limit"]
                     slots -= 1
@@ -355,7 +377,7 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
                         raise error
                     tasks[key] = drive_failure(item, task, stage, error, run, int(time()), fid)
                     if tasks[key]["status"] == "REPAIR":
-                        packed_due.pop(key, None)
+                        release_buffer(key)
                     continue
                 if stage == "quota_and_api":
                     outcome, data = response
@@ -381,12 +403,14 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
                         tasks[key] = task | {"pending": task["pending"] | {"expected_page": outcome["page"]}}
                         packed_due[key] = (data, outcome)
                 elif stage == "drive_upload_readback":
-                    packed_due.pop(key)
+                    release_buffer(key)
                     tasks[key] = rb.apply_result(item, task, source_info, int(time())) | {"rc_retry_at": 0}
                 else:
                     tasks[key] = {k: v for k, v in task.items() if k not in {"reason", "accept_retry_at", "rc_retry_at"}} | {
                         "status": VERIFIED, "receipt": response | ({"rd_execution": task["rd_execution"]} if task.get("rd_execution") else {})}
             persist(tasks, events)
+    for key in tuple(packed_due):
+        release_buffer(key)
     if durable:
         broker.flush_due(force=True)
         measurements.update(broker.latencies)

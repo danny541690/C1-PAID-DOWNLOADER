@@ -116,14 +116,23 @@ def read_stage(manifest, item, pending, access):
 
 
 def stage_blob(manifest, item, pending, packed, access):
-    from . import rd_upload
+    from . import rd_large, rd_upload
 
-    if "rd_policy" in manifest and len(packed) > rd_upload.THRESHOLD:
+    large = rd_large.enabled(item)
+    if large or "rd_policy" in manifest and len(packed) > rd_upload.THRESHOLD:
         file_id = rd_upload.resumable(manifest["stage"], manifest["stage"], stage_name(item, pending), GZIP, access, packed,
                                      file_id=pending["id"], item=item, raw_sha=pending["expected_page"]["raw_sha"])
     else:
         file_id = ensure(manifest["stage"], stage_name(item, pending), GZIP, access, packed, create=True, file_id=pending["id"])
-    require(read_blob(file_id, item, access)[1] == packed, "NATIVE_STAGE_READBACK")
+    if large:
+        checked, shape = rd_large.readback(manifest["stage"], stage_name(item, pending), file_id, item, access)
+        try:
+            require(checked.gzip_sha == packed.gzip_sha and shape["raw_sha"] == packed.raw_sha and len(checked) == len(packed),
+                    "NATIVE_STAGE_READBACK")
+        finally:
+            checked.close()
+    else:
+        require(read_blob(file_id, item, access)[1] == packed, "NATIVE_STAGE_READBACK")
 
 
 def staged_task(item, task, page):

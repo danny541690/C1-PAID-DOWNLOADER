@@ -149,7 +149,13 @@ class FinMindTransport:
         self.broker, self._token, self.preflight = broker, token, preflight
         self.payload, self.account = payload, account
 
-    def fetch(self, params, raw_limit, *, identifier, lane, ticket=None):
+    def fetch(self, params, raw_limit, *, identifier, lane, ticket=None, large_item=None):
+        if large_item:
+            from .rd_large import capture
+
+            require(params == large_item["parameters"] and raw_limit == large_item["raw_limit"], "RD_STREAM_TRANSPORT_BINDING")
+            return self._call(kind="data", scope=params["dataset"], identifier=identifier, lane=lane,
+                              operation=lambda: capture(self._token, large_item), ticket=ticket, large=True)
         return self._call(kind="data", scope=params["dataset"], identifier=identifier, lane=lane,
                           operation=lambda: self.payload(self._token, params, raw_limit), ticket=ticket)
 
@@ -157,7 +163,7 @@ class FinMindTransport:
         return self._call(kind="account", scope="user_info", identifier=identifier, lane="ACCOUNT",
                           operation=lambda: self.account(ACCOUNT, self._token))
 
-    def _call(self, *, kind, scope, identifier, lane, operation, ticket=None):
+    def _call(self, *, kind, scope, identifier, lane, operation, ticket=None, large=False):
         if ticket is None:
             grant, started = self.broker.wait_reserve(identifier, kind, lane, scope, preflight=self.preflight)
         else:
@@ -167,11 +173,18 @@ class FinMindTransport:
         try:
             answer = operation()
             received = monotonic()
-            raw = answer[0] if kind == "data" else None
-            raw_sha = digest(raw) if raw is not None else None
-            body = json.loads(raw) if kind == "data" else answer
+            if large:
+                capture, summary = answer
+                raw_sha = summary["raw_sha"]
+                body = {"status": summary["status"], "retry_after": summary["retry_after"],
+                        "data": [] if summary["success_envelope"] else None}
+                compression = capture.compression
+            else:
+                raw = answer[0] if kind == "data" else None
+                raw_sha = digest(raw) if raw is not None else None
+                body = json.loads(raw) if kind == "data" else answer
+                compression = answer[3] if kind == "data" and len(answer) == 4 else 0
             code = provider_block_code(body.get("status")) if isinstance(body, dict) else None
-            compression = answer[3] if kind == "data" and len(answer) == 4 else 0
             detail = {"http_success": True, "provider_code": code, "elapsed_seconds": round(received - t0 - compression, 4),
                       "source_decode_validation_seconds": round(monotonic() - received, 4)}
             if raw_sha is not None:
@@ -194,6 +207,8 @@ class FinMindTransport:
                     "message": message, "source_error_message": error_message(error), "elapsed_seconds": round(monotonic() - t0, 4)}, None
         if code:
             self.broker.result(grant, started, status=f"PAYLOAD_{code}", code=code, retry_after=retry_after)
+            if large:
+                answer[0].close()
             return detail | {"status": "PROVIDER_BLOCK", "retryable": False, "retry_after": retry_after}, None
         # Actual API entitlement depends on the response body. A malformed success never increments the clean streak.
         usable = isinstance(body, dict) and ((body.get("status") == 200 and isinstance(body.get("data"), list))
@@ -202,6 +217,8 @@ class FinMindTransport:
                            code=200 if usable else 422, observed=body if usable and kind == "account" else None)
         if not usable and isinstance(body, dict) and isinstance(body.get("msg"), str):
             detail["message"] = body["msg"].replace(self._token, "[redacted]")[:512]
+        if large and not usable:
+            answer[0].close()
         return detail | {"status": "HTTP_RESPONSE_VERIFIED" if usable else "SOURCE_STATUS_UNVERIFIED",
                          "retryable": False}, answer if usable else None
 

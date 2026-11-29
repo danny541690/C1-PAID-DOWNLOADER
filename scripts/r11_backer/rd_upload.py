@@ -64,8 +64,10 @@ def status(uri, access, size, offset=None, body=b""):
 def resumable(directory, parent, name, mime, access, packed, *, file_id, item, raw_sha):
     from .bulk_batch import metadata, verified_path
 
+    streamed = hasattr(packed, "chunk_at")
+    zip_sha = packed.gzip_sha if streamed else digest(packed)
     intent = {"file_id": file_id, "parent": parent, "name": name, "mime": mime, "bytes": len(packed),
-              "gzip_sha256": digest(packed), "raw_sha256": raw_sha, "task_id": item["task_id"], "request_id": item["request_id"]}
+              "gzip_sha256": zip_sha, "raw_sha256": raw_sha, "task_id": item["task_id"], "request_id": item["request_id"]}
     control = f"RD_UPLOAD_{file_id}"
     write_json(directory, f"{control}_INTENT.json", intent, access)
 
@@ -74,7 +76,12 @@ def resumable(directory, parent, name, mime, access, packed, *, file_id, item, r
         if not info:
             return False
         verified_path(info, file_id, parent, name, mime)
-        require(read_drive_bytes(file_id, access, len(packed)) == packed, "RD_DRIVE_RESUMABLE_SHA")
+        if streamed:
+            from .rd_large import download
+
+            require(download(file_id, access, len(packed)) == (len(packed), zip_sha), "RD_DRIVE_RESUMABLE_SHA")
+        else:
+            require(read_drive_bytes(file_id, access, len(packed)) == packed, "RD_DRIVE_RESUMABLE_SHA")
         return True
 
     if adopted():
@@ -95,7 +102,7 @@ def resumable(directory, parent, name, mime, access, packed, *, file_id, item, r
                 return file_id
             continue
         while offset < len(packed):
-            block = packed[offset:offset + CHUNK]
+            block = packed.chunk_at(offset, CHUNK) if streamed else packed[offset:offset + CHUNK]
             following = status(uri, access, len(packed), offset=offset, body=block)
             if following is None:
                 break
