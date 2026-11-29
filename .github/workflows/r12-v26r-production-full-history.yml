@@ -6,7 +6,7 @@ on:
       mode:
         description: Existing campaign operation
         type: choice
-        options: [resume, continue, rc-qualification]
+        options: [resume, continue, recovery, rc-qualification]
         default: resume
       release_file:
         description: Existing active private production release file ID
@@ -49,7 +49,7 @@ jobs:
     if: >-
       github.repository == 'danny541690/C1-PAID-DOWNLOADER' && vars.R12R_ACTIVE_RELEASE_FILE_ID != '' &&
       (github.event_name == 'schedule' ||
-       (github.event_name == 'workflow_dispatch' && contains(fromJSON('["resume","continue"]'), inputs.mode) &&
+       (github.event_name == 'workflow_dispatch' && contains(fromJSON('["resume","continue","recovery"]'), inputs.mode) &&
         inputs.release_file == vars.R12R_ACTIVE_RELEASE_FILE_ID))
     runs-on: ubuntu-latest
     timeout-minutes: 4
@@ -99,7 +99,7 @@ jobs:
     env:
       R12R_ACTIVE_RELEASE_FILE_ID: ${{ vars.R12R_ACTIVE_RELEASE_FILE_ID }}
       R12R_RELEASE_FILE: ${{ vars.R12R_ACTIVE_RELEASE_FILE_ID }}
-      R12R_PHASE: ${{ github.event_name == 'schedule' && 'resume' || inputs.mode }}
+      R12R_PHASE: ${{ (github.event_name == 'schedule' || inputs.mode == 'recovery') && 'resume' || inputs.mode }}
       GH_TOKEN: ${{ github.token }}
       GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
       GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
@@ -137,7 +137,8 @@ jobs:
     needs: production
     if: >-
       always() && !cancelled() && needs.production.outputs.continue_now == 'true' &&
-      needs.production.outputs.failed != 'true'
+      (needs.production.outputs.failed != 'true' ||
+       (needs.production.outputs.control_state == 'BATCH_READY_FOR_MASTER' && inputs.mode != 'recovery'))
     runs-on: ubuntu-latest
     timeout-minutes: 4
     permissions:
@@ -148,9 +149,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           R12R_RELEASE_FILE: ${{ vars.R12R_ACTIVE_RELEASE_FILE_ID }}
+          R12R_NEXT_MODE: ${{ needs.production.outputs.failed == 'true' && 'recovery' || 'continue' }}
         run: >-
           gh workflow run "$R12R_WORKFLOW_INVOKE" --repo "$GITHUB_REPOSITORY"
-          --ref "${R12R_DEPLOY_REF#refs/tags/}" -f mode=continue -f release_file="$R12R_RELEASE_FILE"
+          --ref "${R12R_DEPLOY_REF#refs/tags/}" -f mode="$R12R_NEXT_MODE" -f release_file="$R12R_RELEASE_FILE"
 
   production-handover:
     needs: production
