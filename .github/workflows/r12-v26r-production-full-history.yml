@@ -22,14 +22,14 @@ defaults:
     shell: bash
 env:
   R12R_WORKFLOW_INVOKE: r12-v26r-production-full-history.yml
-  R12R_DEPLOY_REF: refs/tags/r12-v26rd-production
+  R12R_DEPLOY_REF: refs/tags/r12-v26rd-production-p1
 
 jobs:
   rd-qualification:
     if: >-
       github.repository == 'danny541690/C1-PAID-DOWNLOADER' &&
       github.event_name == 'workflow_dispatch' && inputs.mode == 'rc-qualification' &&
-      github.ref_name == 'codex/r12-v26rd' && inputs.release_file == ''
+      github.ref_name == 'codex/r12-v26rd-streaming' && inputs.release_file == ''
     runs-on: ubuntu-latest
     timeout-minutes: 22
     steps:
@@ -37,13 +37,13 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Verify RD permit windows and resumable Drive recovery in isolation
+      - name: Stream a large native response through isolated Drive and B10
         env:
           GH_TOKEN: ${{ github.token }}
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
-        run: python3 -m scripts.r11_backer.rd_qualification
+        run: python3 -m scripts.r11_backer.rd_stream_qualification
 
   watchdog:
     if: >-
