@@ -1,208 +1,104 @@
-name: R12.1 V2.6-RB Bronze and Continuous Full History
+name: R12.1 V2.6-RC Continuous Full History Recovery
+run-name: R12 V2.6-RC ${{ inputs.mode || 'watchdog' }}
 on:
-  push:
-    branches: [codex/r12-final-readiness-v2]
-    paths:
-      - .github/workflows/r12-v26r-production-full-history.yml
-      - scripts/r11_backer/full_history_rehearsal.py
-      - scripts/r11_backer/production_full_history.py
-      - scripts/r11_backer/bronze_*.py
   workflow_dispatch:
     inputs:
       mode:
-        description: Full-history operation
+        description: Existing campaign operation
         type: choice
-        options: [launch, continue, resume, integration-resume, integration-audit]
-        default: launch
+        options: [resume, continue, rc-qualification]
+        default: resume
       release_file:
-        description: Activated private production release file ID
-        type: string
-        default: ''
-      integration_origin:
-        description: Origin Run ID of the isolated integration
-        type: string
-        default: ''
-      integration_evidence:
-        description: Completed isolated Run to recheck after a reporting-only change
+        description: Existing active private production release file ID
         type: string
         default: ''
   schedule:
-    - cron: '3,13,23,33,43,53 * * * *'
+    - cron: '*/5 * * * *'
 permissions:
   contents: read
   actions: read
 defaults:
   run:
     shell: bash
-concurrency:
-  group: ${{ github.event_name == 'schedule' && vars.R12R_ACTIVE_RELEASE_FILE_ID == '' && 'r12-v26r-idle-schedule' || 'r12-1-bounded-preflight' }}
-  cancel-in-progress: false
 env:
-  R12R_BRANCH: codex/r12-final-readiness-v2
   R12R_WORKFLOW_INVOKE: r12-v26r-production-full-history.yml
-  R12R_DEPLOY_REF: refs/tags/r12-v26rb-production
-jobs:
-  H:
-    if: >-
-      github.repository == 'danny541690/C1-PAID-DOWNLOADER' &&
-      github.event_name == 'push' && contains(github.event.head_commit.message, '[r12-v26rb-integration]')
-    runs-on: ubuntu-latest
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Bind the common handover to the sealed V2.6 documents
-        env:
-          R12R_EXERCISE: 'true'
-          GH_TOKEN: ${{ github.token }}
-          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
-          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
-          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
-        run: python3 -m scripts.r11_backer.full_history_rehearsal handover
+  R12R_DEPLOY_REF: refs/tags/r12-v26rc-production
 
-  integration-first:
+jobs:
+  rc-qualification:
     if: >-
       github.repository == 'danny541690/C1-PAID-DOWNLOADER' &&
-      github.event_name == 'push' && contains(github.event.head_commit.message, '[r12-v26rb-integration]')
+      github.event_name == 'workflow_dispatch' && inputs.mode == 'rc-qualification' &&
+      github.ref_name == 'codex/r12-final-readiness-v2' && inputs.release_file == ''
     runs-on: ubuntu-latest
-    timeout-minutes: 23
-    outputs:
-      ready_for_resume: ${{ steps.rehearse.outputs.ready_for_resume }}
+    timeout-minutes: 22
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Exercise release denial, capacity pause, launch, B10, and an interrupted upload
-        id: rehearse
+      - name: Replay the interrupted checkpoint and inject two Drive lost acknowledgements
         env:
-          R12R_EXERCISE: 'true'
           GH_TOKEN: ${{ github.token }}
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
-        run: |
-          python3 -m unittest tests.test_r12_v26rb_bronze tests.test_r12_v26r_release tests.test_r12_bulk_v24 tests.test_r12_production_download -q
-          python3 -m scripts.r11_backer.full_history_rehearsal lock
-          if output=$(python3 -m scripts.r11_backer.production_download admission --release-file 'isolated-not-an-approval'); then
-            exit 1
-          fi
-          [[ "$output" == *V26R_RELEASE_APPROVAL_REQUIRED* ]]
-          cli=(python3 -m scripts.r11_backer.production_download)
-          testargs=(--profile integration)
-          R12R_TEST_CAPACITY=LOW "${cli[@]}" launch "${testargs[@]}" | tee /tmp/r12r-capacity-quote.json
-          python3 -c 'import json; assert json.load(open("/tmp/r12r-capacity-quote.json"))["state"] == "WAIT_CAPACITY"'
-          "${cli[@]}" continue "${testargs[@]}"
-          "${cli[@]}" accept "${testargs[@]}"
-          "${cli[@]}" next "${testargs[@]}"
-          "${cli[@]}" continue "${testargs[@]}" --interrupt-after-stage
-          python3 -m scripts.r11_backer.full_history_rehearsal first_checkpoint
+        run: python3 -m scripts.r11_backer.production_download validate-recovery
 
-  integration-next:
-    needs: [H, integration-first]
-    if: needs.integration-first.outputs.ready_for_resume == 'true'
+  watchdog:
+    if: >-
+      github.repository == 'danny541690/C1-PAID-DOWNLOADER' && vars.R12R_ACTIVE_RELEASE_FILE_ID != '' &&
+      (github.event_name == 'schedule' ||
+       (github.event_name == 'workflow_dispatch' && contains(fromJSON('["resume","continue"]'), inputs.mode) &&
+        inputs.release_file == vars.R12R_ACTIVE_RELEASE_FILE_ID))
     runs-on: ubuntu-latest
     timeout-minutes: 4
-    permissions:
-      contents: read
-      actions: write
+    outputs:
+      check_production: ${{ steps.watch.outputs.check_production }}
     steps:
-      - name: Start the one isolated continuation Run
+      - name: Check the deployed tag and avoid an active production controller
+        id: watch
         env:
           GH_TOKEN: ${{ github.token }}
-        run: >-
-          gh workflow run "$R12R_WORKFLOW_INVOKE" --repo "$GITHUB_REPOSITORY"
-          --ref "$R12R_BRANCH" -f mode=integration-resume -f integration_origin="$GITHUB_RUN_ID"
-
-  integration-resume:
-    if: >-
-      github.repository == 'danny541690/C1-PAID-DOWNLOADER' &&
-      github.event_name == 'workflow_dispatch' && inputs.mode == 'integration-resume' &&
-      inputs.release_file == '' && inputs.integration_origin != '' &&
-      inputs.integration_evidence == '' &&
-      github.ref_name == 'codex/r12-final-readiness-v2'
-    runs-on: ubuntu-latest
-    timeout-minutes: 24
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Recover the same staged body, accept Bronze and record independent quality
-        env:
-          R12R_EXERCISE: 'true'
-          R12R_ORIGIN: ${{ inputs.integration_origin }}
-          GH_TOKEN: ${{ github.token }}
-          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
-          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
-          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
         run: |
-          cli=(python3 -m scripts.r11_backer.production_download)
-          testargs=(--profile integration --integration-origin "$R12R_ORIGIN")
-          "${cli[@]}" resume "${testargs[@]}"
-          "${cli[@]}" accept "${testargs[@]}"
-          "${cli[@]}" accept "${testargs[@]}"
-          "${cli[@]}" next "${testargs[@]}"
-          "${cli[@]}" continue "${testargs[@]}"
-          "${cli[@]}" accept "${testargs[@]}"
-          "${cli[@]}" next "${testargs[@]}"
-          python3 -m scripts.r11_backer.full_history_rehearsal resumed_proof --origin "$R12R_ORIGIN"
-      - name: Verify the production anchors and publish the private integration report
-        if: always() && !cancelled()
-        env:
-          R12R_EXERCISE: 'true'
-          R12R_ORIGIN: ${{ inputs.integration_origin }}
-          GH_TOKEN: ${{ github.token }}
-          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
-          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
-          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
-        run: python3 -m scripts.r11_backer.full_history_rehearsal report --origin "$R12R_ORIGIN"
-
-  integration-audit:
-    if: >-
-      github.repository == 'danny541690/C1-PAID-DOWNLOADER' &&
-      github.event_name == 'workflow_dispatch' && inputs.mode == 'integration-audit' &&
-      inputs.release_file == '' && inputs.integration_origin != '' && inputs.integration_evidence != '' &&
-      github.ref_name == 'codex/r12-final-readiness-v2'
-    runs-on: ubuntu-latest
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Recheck the existing isolated download evidence with corrected reporting
-        env:
-          R12R_EXERCISE: 'true'
-          R12R_ORIGIN: ${{ inputs.integration_origin }}
-          R12R_EVIDENCE: ${{ inputs.integration_evidence }}
-          GH_TOKEN: ${{ github.token }}
-          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
-          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
-          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
-        run: |
-          python3 -m unittest tests.test_r12_v26rb_bronze -q
-          python3 -m scripts.r11_backer.full_history_rehearsal recheck --origin "$R12R_ORIGIN" --evidence-run "$R12R_EVIDENCE"
+          if ! gh api "repos/$GITHUB_REPOSITORY/git/ref/${R12R_DEPLOY_REF#refs/}" --jq '.object.sha' >/dev/null; then
+            echo 'Production tag is absent or unavailable'
+            exit 0
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$R12R_WORKFLOW_INVOKE/runs?per_page=35" > /tmp/r12-runs.json
+            readarray -t candidates < <(jq -r --argjson this "$GITHUB_RUN_ID" '.workflow_runs[] |
+              select(.id != $this and (.status == "in_progress" or .status == "queued" or
+                    .status == "waiting" or .status == "pending" or .status == "requested")) |
+              select(.display_title != "R12 V2.6-RC rc-qualification") | .id' /tmp/r12-runs.json)
+            for peer in "${candidates[@]}"; do
+              jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$peer/jobs?per_page=50")
+              if jq -e '.jobs | length == 0 or any(.[]; .name == "production" and .status != "completed") or
+                         (any(.[]; .name == "watchdog" and .status != "completed") and
+                          (any(.[]; .name == "production" and .status == "completed") | not))' <<< "$jobs" >/dev/null; then
+                echo 'Another run already owns or is entering the production controller'
+                exit 0
+              fi
+            done
+          fi
+          echo 'check_production=true' >> "$GITHUB_OUTPUT"
 
   production:
-    if: >-
-      github.repository == 'danny541690/C1-PAID-DOWNLOADER' &&
-      vars.R12R_ACTIVE_RELEASE_FILE_ID != '' &&
-      (github.event_name == 'schedule' ||
-        (github.event_name == 'workflow_dispatch' && contains(fromJSON('["launch","continue","resume"]'), inputs.mode) &&
-         inputs.integration_origin == '' && inputs.integration_evidence == '' && inputs.release_file == vars.R12R_ACTIVE_RELEASE_FILE_ID))
+    needs: watchdog
+    if: needs.watchdog.outputs.check_production == 'true'
+    concurrency:
+      group: r12-1-bounded-preflight
+      cancel-in-progress: false
     runs-on: ubuntu-latest
-    timeout-minutes: 43
-    permissions:
-      contents: read
-      actions: read
+    timeout-minutes: 56
     outputs:
       continue_now: ${{ steps.next.outputs.continue_now }}
       control_state: ${{ steps.next.outputs.control_state || steps.admission.outputs.control_state }}
-      dispatched: ${{ steps.admission.outputs.dispatchable }}
+      admitted: ${{ steps.admission.outputs.admitted }}
+      failed: ${{ steps.dispatch.outcome == 'failure' || steps.accept.outcome == 'failure' }}
     env:
       R12R_ACTIVE_RELEASE_FILE_ID: ${{ vars.R12R_ACTIVE_RELEASE_FILE_ID }}
-      R12R_RELEASE_FILE: ${{ github.event_name == 'schedule' && vars.R12R_ACTIVE_RELEASE_FILE_ID || inputs.release_file }}
+      R12R_RELEASE_FILE: ${{ vars.R12R_ACTIVE_RELEASE_FILE_ID }}
       R12R_PHASE: ${{ github.event_name == 'schedule' && 'resume' || inputs.mode }}
       GH_TOKEN: ${{ github.token }}
       GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
@@ -214,57 +110,59 @@ jobs:
           ref: ${{ env.R12R_DEPLOY_REF }}
           persist-credentials: false
           fetch-depth: 0
-      - name: Verify the separate user release and reopen the durable scheduler
+      - name: Verify the private amendment and current Checkpoint
         id: admission
         run: |
           python3 -m scripts.r11_backer.production_download admission --release-file "$R12R_RELEASE_FILE"
-          if [[ "$R12R_PHASE" == 'launch' ]]; then
-            echo 'dispatchable=true' >> "$GITHUB_OUTPUT"
-          else
-            result=$(python3 -m scripts.r11_backer.production_download next --release-file "$R12R_RELEASE_FILE")
-            if [[ "$result" == *'"continue_now": true'* ]]; then
-              echo 'dispatchable=true' >> "$GITHUB_OUTPUT"
-            fi
-          fi
-      - name: Dispatch the next native batch and B09 comparisons through B00
+          GITHUB_OUTPUT=/tmp/r12-watchdog-decision python3 -m scripts.r11_backer.production_download next --release-file "$R12R_RELEASE_FILE"
+          sed 's/^continue_now=/dispatchable=/' /tmp/r12-watchdog-decision >> "$GITHUB_OUTPUT"
+      - name: Download or resume through the single B00 writer
         id: dispatch
         if: steps.admission.outputs.dispatchable == 'true'
-        timeout-minutes: 13
+        timeout-minutes: 41
         env:
           FINMIND_BACKER_TOKEN: ${{ secrets.FINMIND_BACKER_TOKEN }}
-        run: >-
-          python3 -m scripts.r11_backer.production_download "$R12R_PHASE"
-          --release-file "$R12R_RELEASE_FILE"
-      - name: B10 reads back the original, writes the Receipt and advances the Master
-        if: steps.dispatch.outcome == 'success'
-        timeout-minutes: 18
-        run: >-
-          python3 -m scripts.r11_backer.production_download accept
-          --release-file "$R12R_RELEASE_FILE"
-      - name: Decide whether a new batch is runnable
+        run: python3 -m scripts.r11_backer.production_download "$R12R_PHASE" --release-file "$R12R_RELEASE_FILE"
+      - name: Reconcile both ledgers and advance the same Master
+        id: accept
+        if: always() && !cancelled() && steps.admission.outputs.dispatchable == 'true'
+        timeout-minutes: 11
+        run: python3 -m scripts.r11_backer.production_download accept --release-file "$R12R_RELEASE_FILE"
+      - name: Decide from durable state even if a work step failed
         id: next
-        if: steps.dispatch.outcome == 'success'
-        run: >-
-          python3 -m scripts.r11_backer.production_download next
-          --release-file "$R12R_RELEASE_FILE"
+        if: always() && !cancelled() && steps.admission.outputs.admitted == 'true'
+        run: python3 -m scripts.r11_backer.production_download next --release-file "$R12R_RELEASE_FILE"
 
-  production-handover:
-    needs: [production]
+  production-next:
+    needs: production
     if: >-
-      always() && !cancelled() && (needs.production.outputs.dispatched == 'true' ||
-        needs.production.outputs.control_state == 'COMPLETE_BRONZE' ||
-        needs.production.outputs.control_state == 'COMPLETE_WITH_DOWNLOAD_GAPS')
+      always() && !cancelled() && needs.production.outputs.continue_now == 'true' &&
+      needs.production.outputs.failed != 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 4
     permissions:
       contents: read
-      actions: read
+      actions: write
+    steps:
+      - name: Queue the next batch from the same pinned production commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          R12R_RELEASE_FILE: ${{ vars.R12R_ACTIVE_RELEASE_FILE_ID }}
+        run: >-
+          gh workflow run "$R12R_WORKFLOW_INVOKE" --repo "$GITHUB_REPOSITORY"
+          --ref "${R12R_DEPLOY_REF#refs/tags/}" -f mode=continue -f release_file="$R12R_RELEASE_FILE"
+
+  production-handover:
+    needs: production
+    if: always() && !cancelled() && needs.production.outputs.admitted == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.R12R_DEPLOY_REF }}
           persist-credentials: false
-      - name: Publish private H-line reports from the committed Bronze Master
+      - name: Publish progress and errors independently without Backer access
         env:
           GH_TOKEN: ${{ github.token }}
           R12R_ACTIVE_RELEASE_FILE_ID: ${{ vars.R12R_ACTIVE_RELEASE_FILE_ID }}
@@ -275,27 +173,10 @@ jobs:
           python3 -m scripts.r11_backer.production_download progress
           --release-file "$R12R_ACTIVE_RELEASE_FILE_ID"
 
-  production-next:
-    needs: [production, production-handover]
-    if: always() && !cancelled() && needs.production.outputs.continue_now == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 4
-    permissions:
-      contents: read
-      actions: write
-    steps:
-      - name: Queue the next full-history batch from the persisted Master
-        env:
-          GH_TOKEN: ${{ github.token }}
-          R12R_RELEASE_FILE: ${{ vars.R12R_ACTIVE_RELEASE_FILE_ID }}
-        run: >-
-          gh workflow run "$R12R_WORKFLOW_INVOKE" --repo "$GITHUB_REPOSITORY"
-          --ref "$R12R_BRANCH" -f mode=continue -f release_file="$R12R_RELEASE_FILE"
-
   production-finished:
     needs: [production, production-handover]
     if: >-
-      needs.production-handover.result == 'success' &&
+      always() && !cancelled() && needs.production-handover.result == 'success' &&
       (needs.production.outputs.control_state == 'COMPLETE_BRONZE' ||
        needs.production.outputs.control_state == 'COMPLETE_WITH_DOWNLOAD_GAPS')
     runs-on: ubuntu-latest
@@ -304,7 +185,7 @@ jobs:
       contents: read
       actions: write
     steps:
-      - name: Stop the poller after the current campaign has completed
+      - name: Stop the watchdog after a durable terminal report
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow disable "$R12R_WORKFLOW_INVOKE" --repo "$GITHUB_REPOSITORY"
