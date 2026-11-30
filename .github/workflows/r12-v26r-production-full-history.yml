@@ -1,15 +1,19 @@
-name: R12.1 V2.6-RD Durable Quota and Native Contracts
-run-name: R12 V2.6-RD ${{ inputs.mode || 'watchdog' }}
+name: R12.1 V2.6-RE Durable Drive Recovery
+run-name: R12 V2.6-RE ${{ inputs.mode || 'watchdog' }}
 on:
   workflow_dispatch:
     inputs:
       mode:
         description: Existing campaign operation
         type: choice
-        options: [resume, continue, rc-qualification]
+        options: [resume, continue, recovery, rc-qualification, publish-release]
         default: resume
       release_file:
-        description: Existing active private production release file ID
+        description: Legacy input for older refs. Leave blank on RE.
+        type: string
+        default: ''
+      recovery_batch:
+        description: Existing terminal batch for accept-only recovery
         type: string
         default: ''
   schedule:
@@ -22,14 +26,14 @@ defaults:
     shell: bash
 env:
   R12R_WORKFLOW_INVOKE: r12-v26r-production-full-history.yml
-  R12R_DEPLOY_REF: refs/tags/r12-v26rd-production-p2
+  R12R_DEPLOY_REF: refs/tags/r12-v26re-production
 
 jobs:
-  rd-qualification:
+  re-qualification:
     if: >-
       github.repository == 'danny541690/C1-PAID-DOWNLOADER' &&
       github.event_name == 'workflow_dispatch' && inputs.mode == 'rc-qualification' &&
-      github.ref_name == 'codex/r12-v26rd-series' && inputs.release_file == ''
+      github.ref_name == 'codex/r12-v26re-recovery-candidate' && inputs.release_file == ''
     runs-on: ubuntu-latest
     timeout-minutes: 22
     steps:
@@ -37,20 +41,72 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Qualify native index-series replacement using the sealed production manifest
+      - name: Read the private release binding
+        id: bind
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+        run: python3 -m scripts.r11_backer.re_governance
+      - name: Reject a mismatch with the configured release
+        if: steps.bind.outputs.resolved_release != vars.R12R_ACTIVE_RELEASE_FILE_ID || vars.R12R_ACTIVE_RELEASE_FILE_ID == ''
+        run: exit 1
+      - name: Qualify the eighteen recovery gates
+        if: steps.bind.outputs.resolved_release == vars.R12R_ACTIVE_RELEASE_FILE_ID
         env:
           GH_TOKEN: ${{ github.token }}
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
-        run: python3 -m scripts.r11_backer.rd_series_qualification
+        run: python3 -m scripts.r11_backer.re_qualification
+
+  publish-release:
+    if: >-
+      github.repository == 'danny541690/C1-PAID-DOWNLOADER' &&
+      github.event_name == 'workflow_dispatch' && inputs.mode == 'publish-release' &&
+      github.ref_name == 'codex/r12-v26re-recovery-candidate' && inputs.release_file == ''
+    concurrency:
+      group: r12-1-bounded-preflight
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+      GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+      GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Read the private release binding
+        id: bind
+        run: python3 -m scripts.r11_backer.re_governance
+      - name: Verify the idle release boundary and publish the immutable tag
+        env:
+          R12R_RELEASE_MATCH: ${{ steps.bind.outputs.resolved_release == vars.R12R_ACTIVE_RELEASE_FILE_ID && vars.R12R_ACTIVE_RELEASE_FILE_ID != '' }}
+        run: |
+          [[ "$R12R_RELEASE_MATCH" == true ]]
+          release=$(<"$RUNNER_TEMP/r12-private-release")
+          export R12R_ACTIVE_RELEASE_FILE_ID="$release"
+          python3 -m scripts.r11_backer.production_download publish-release --release-file "$release"
+          endpoint="repos/$GITHUB_REPOSITORY/git/ref/${R12R_DEPLOY_REF#refs/}"
+          if ! existing=$(gh api "$endpoint" --jq '.object.sha' 2>/dev/null); then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="$R12R_DEPLOY_REF" -f sha="$GITHUB_SHA" >/dev/null
+            existing=$(gh api "$endpoint" --jq '.object.sha')
+          fi
+          [[ "$existing" == "$GITHUB_SHA" ]]
 
   watchdog:
     if: >-
       github.repository == 'danny541690/C1-PAID-DOWNLOADER' && vars.R12R_ACTIVE_RELEASE_FILE_ID != '' &&
       (github.event_name == 'schedule' ||
-       (github.event_name == 'workflow_dispatch' && contains(fromJSON('["resume","continue"]'), inputs.mode) &&
-        inputs.release_file == vars.R12R_ACTIVE_RELEASE_FILE_ID))
+       (github.event_name == 'workflow_dispatch' && contains(fromJSON('["resume","continue","recovery"]'), inputs.mode) &&
+        inputs.release_file == '' && ((inputs.mode == 'recovery') == (inputs.recovery_batch != ''))))
     runs-on: ubuntu-latest
     timeout-minutes: 4
     outputs:
@@ -95,10 +151,11 @@ jobs:
       continue_now: ${{ steps.next.outputs.continue_now }}
       control_state: ${{ steps.next.outputs.control_state || steps.admission.outputs.control_state }}
       admitted: ${{ steps.admission.outputs.admitted }}
-      failed: ${{ steps.dispatch.outcome == 'failure' || steps.accept.outcome == 'failure' }}
+      recovery_batch: ${{ steps.next.outputs.recovery_batch }}
+      recovery_eligible: ${{ steps.next.outputs.recovery_eligible }}
+      work_failed: ${{ steps.dispatch.outcome == 'failure' || steps.accept.outcome == 'failure' }}
+      advanced: ${{ steps.accept.outputs.batch_committed || steps.recovery.outputs.recovery_committed }}
     env:
-      R12R_ACTIVE_RELEASE_FILE_ID: ${{ vars.R12R_ACTIVE_RELEASE_FILE_ID }}
-      R12R_RELEASE_FILE: ${{ vars.R12R_ACTIVE_RELEASE_FILE_ID }}
       R12R_PHASE: ${{ github.event_name == 'schedule' && 'resume' || inputs.mode }}
       GH_TOKEN: ${{ github.token }}
       GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
@@ -110,34 +167,62 @@ jobs:
           ref: ${{ env.R12R_DEPLOY_REF }}
           persist-credentials: false
           fetch-depth: 0
+      - name: Read the private release binding
+        id: bind
+        run: python3 -m scripts.r11_backer.re_governance
+      - name: Reject a mismatch with the configured release
+        if: steps.bind.outputs.resolved_release != vars.R12R_ACTIVE_RELEASE_FILE_ID
+        run: exit 1
       - name: Verify the private amendment and current Checkpoint
         id: admission
+        if: steps.bind.outputs.resolved_release == vars.R12R_ACTIVE_RELEASE_FILE_ID
         run: |
-          python3 -m scripts.r11_backer.production_download admission --release-file "$R12R_RELEASE_FILE"
-          GITHUB_OUTPUT=/tmp/r12-watchdog-decision python3 -m scripts.r11_backer.production_download next --release-file "$R12R_RELEASE_FILE"
-          sed 's/^continue_now=/dispatchable=/' /tmp/r12-watchdog-decision >> "$GITHUB_OUTPUT"
+          release=$(<"$RUNNER_TEMP/r12-private-release")
+          export R12R_ACTIVE_RELEASE_FILE_ID="$release"
+          python3 -m scripts.r11_backer.production_download admission --release-file "$release"
       - name: Download or resume through the single B00 writer
         id: dispatch
-        if: steps.admission.outputs.dispatchable == 'true'
+        if: inputs.mode != 'recovery' && steps.admission.outputs.continue_now == 'true' && steps.admission.outputs.control_state != 'BATCH_READY_FOR_MASTER'
         timeout-minutes: 41
         env:
           FINMIND_BACKER_TOKEN: ${{ secrets.FINMIND_BACKER_TOKEN }}
-        run: python3 -m scripts.r11_backer.production_download "$R12R_PHASE" --release-file "$R12R_RELEASE_FILE"
+        run: |
+          release=$(<"$RUNNER_TEMP/r12-private-release")
+          export R12R_ACTIVE_RELEASE_FILE_ID="$release"
+          python3 -m scripts.r11_backer.production_download "$R12R_PHASE" --release-file "$release"
       - name: Reconcile both ledgers and advance the same Master
         id: accept
-        if: always() && !cancelled() && steps.admission.outputs.dispatchable == 'true'
+        if: always() && !cancelled() && inputs.mode != 'recovery' && steps.admission.outputs.continue_now == 'true'
         timeout-minutes: 11
-        run: python3 -m scripts.r11_backer.production_download accept --release-file "$R12R_RELEASE_FILE"
+        run: |
+          release=$(<"$RUNNER_TEMP/r12-private-release")
+          export R12R_ACTIVE_RELEASE_FILE_ID="$release"
+          python3 -m scripts.r11_backer.production_download accept --release-file "$release"
+      - name: Recover only the previously identified terminal batch
+        id: recovery
+        if: inputs.mode == 'recovery' && steps.admission.outputs.admitted == 'true'
+        timeout-minutes: 11
+        env:
+          R12R_RECOVERY_BATCH: ${{ inputs.recovery_batch }}
+        run: |
+          release=$(<"$RUNNER_TEMP/r12-private-release")
+          export R12R_ACTIVE_RELEASE_FILE_ID="$release"
+          python3 -m scripts.r11_backer.production_download recover-accept --release-file "$release" --expected-batch "$R12R_RECOVERY_BATCH"
       - name: Decide from durable state even if a work step failed
         id: next
         if: always() && !cancelled() && steps.admission.outputs.admitted == 'true'
-        run: python3 -m scripts.r11_backer.production_download next --release-file "$R12R_RELEASE_FILE"
+        run: |
+          release=$(<"$RUNNER_TEMP/r12-private-release")
+          export R12R_ACTIVE_RELEASE_FILE_ID="$release"
+          python3 -m scripts.r11_backer.production_download next --release-file "$release"
 
   production-next:
     needs: production
     if: >-
-      always() && !cancelled() && needs.production.outputs.continue_now == 'true' &&
-      needs.production.outputs.failed != 'true'
+      always() && !cancelled() &&
+      ((needs.production.outputs.continue_now == 'true' &&
+        (needs.production.outputs.advanced == 'true' || (inputs.mode != 'recovery' && needs.production.outputs.work_failed != 'true'))) ||
+       (needs.production.outputs.work_failed == 'true' && needs.production.outputs.recovery_eligible == 'true' && inputs.mode != 'recovery'))
     runs-on: ubuntu-latest
     timeout-minutes: 4
     permissions:
@@ -147,10 +232,15 @@ jobs:
       - name: Queue the next batch from the same pinned production commit
         env:
           GH_TOKEN: ${{ github.token }}
-          R12R_RELEASE_FILE: ${{ vars.R12R_ACTIVE_RELEASE_FILE_ID }}
-        run: >-
-          gh workflow run "$R12R_WORKFLOW_INVOKE" --repo "$GITHUB_REPOSITORY"
-          --ref "${R12R_DEPLOY_REF#refs/tags/}" -f mode=continue -f release_file="$R12R_RELEASE_FILE"
+          R12R_RECOVERY_BATCH: ${{ needs.production.outputs.recovery_batch }}
+          R12R_RECOVER: ${{ needs.production.outputs.work_failed == 'true' && needs.production.outputs.recovery_eligible == 'true' }}
+        run: |
+          flags=(-f mode=continue)
+          if [[ "$R12R_RECOVER" == true ]]; then
+            [[ "$R12R_RECOVERY_BATCH" =~ ^[0-9]+$ ]]
+            flags=(-f mode=recovery -f recovery_batch="$R12R_RECOVERY_BATCH")
+          fi
+          gh workflow run "$R12R_WORKFLOW_INVOKE" --repo "$GITHUB_REPOSITORY" --ref "${R12R_DEPLOY_REF#refs/tags/}" "${flags[@]}"
 
   production-handover:
     needs: production
@@ -162,16 +252,28 @@ jobs:
         with:
           ref: ${{ env.R12R_DEPLOY_REF }}
           persist-credentials: false
-      - name: Publish progress and errors independently without Backer access
+      - name: Read the private release binding
+        id: bind
         env:
           GH_TOKEN: ${{ github.token }}
-          R12R_ACTIVE_RELEASE_FILE_ID: ${{ vars.R12R_ACTIVE_RELEASE_FILE_ID }}
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
-        run: >-
-          python3 -m scripts.r11_backer.production_download progress
-          --release-file "$R12R_ACTIVE_RELEASE_FILE_ID"
+        run: python3 -m scripts.r11_backer.re_governance
+      - name: Reject a mismatch with the configured release
+        if: steps.bind.outputs.resolved_release != vars.R12R_ACTIVE_RELEASE_FILE_ID
+        run: exit 1
+      - name: Publish progress and errors independently without Backer access
+        if: steps.bind.outputs.resolved_release == vars.R12R_ACTIVE_RELEASE_FILE_ID
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+        run: |
+          release=$(<"$RUNNER_TEMP/r12-private-release")
+          export R12R_ACTIVE_RELEASE_FILE_ID="$release"
+          python3 -m scripts.r11_backer.production_download progress --release-file "$release"
 
   production-finished:
     needs: [production, production-handover]
