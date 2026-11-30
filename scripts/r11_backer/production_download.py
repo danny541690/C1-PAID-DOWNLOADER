@@ -130,7 +130,8 @@ def candidate_windows(plan):
 
 
 def prepare_native_segment(index, read, journal, access, stage, *, resolve_destination=None,
-                           known_requests=(), known_coverage=(), cursor=None, limit=96, capture_at=None, capture=False):
+                           known_requests=(), known_coverage=(), cursor=None, limit=96, capture_at=None, capture=False,
+                           durable_uploads=False):
     """Load a hashed native manifest into the existing B01–B10 journal interface."""
     from .bulk_batch import prepare, prepare_windows
 
@@ -140,7 +141,8 @@ def prepare_native_segment(index, read, journal, access, stage, *, resolve_desti
         cursor = cursor or origin(index)
         rows, following, exhausted, holds = render(index, read, cursor, limit=limit, known_requests=known_requests,
                                                   known_coverage=known_coverage, capture_at=capture_at)
-        return prepare_windows(index, rows, journal, access, stage, resolve_destination or release_batch.destination, capture=capture) | {
+        return prepare_windows(index, rows, journal, access, stage, resolve_destination or release_batch.destination,
+                               capture=capture, durable_uploads=durable_uploads) | {
             "v26_cursor": cursor, "v26_next_cursor": following, "v26_exhausted": exhausted, "v26_overlap_holds": holds}
     return prepare(index, read, journal, access, stage, resolve_destination or release_batch.destination,
                    known_requests=known_requests, known_coverage=known_coverage)
@@ -404,11 +406,12 @@ def accept_segment(folder, manifest, journal, record, master_journal, master, ac
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("phase", choices=("admission", "launch", "continue", "accept", "next", "resume", "progress",
+    parser.add_argument("phase", choices=("admission", "launch", "continue", "accept", "recover-accept", "next", "resume", "progress",
                                           "validate-native", "validate-autonomous-quota", "validate-executable-manifest",
                                           "validate-recovery"))
     parser.add_argument("--profile", default="production", choices=("production", "integration"))
     parser.add_argument("--release-file")
+    parser.add_argument("--expected-batch", type=int)
     parser.add_argument("--integration-origin", type=int)
     parser.add_argument("--interrupt-after-stage", action="store_true")
     args = parser.parse_args()

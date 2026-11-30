@@ -319,6 +319,7 @@ class EvidenceStore:
 
 def checked_legacy_refs(sealed):
     from concurrent.futures import ThreadPoolExecutor
+    from .drive_retry import map_context
 
     reuse = sealed.read("REUSE_MAP.json")
     previous = private_path(sealed.access, sealed.task, V20_SPEC, "46030259242_1")
@@ -330,7 +331,7 @@ def checked_legacy_refs(sealed):
         return rows
 
     with ThreadPoolExecutor(max_workers=3) as pool:
-        rows = [row for page in pool.map(read, reuse["legacy"]["shards"]) for row in page]
+        rows = [row for page in map_context(pool, read, reuse["legacy"]["shards"]) for row in page]
     require(len(rows) == reuse["legacy_verified_receipts"] == len({row["query_key"] for row in rows}), "V26R_PAST_RECEIPTS")
     return rows
 

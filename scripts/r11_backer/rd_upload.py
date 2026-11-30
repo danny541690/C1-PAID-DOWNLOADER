@@ -13,6 +13,7 @@ from .release_rehearsal import require
 THRESHOLD = 5 * 1024 * 1024
 CHUNK = 1024 * 1024
 MAX_SESSIONS = 6
+CONTROL_IDS = MAX_SESSIONS + 1
 UPLOAD = "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable"
 
 
@@ -61,7 +62,19 @@ def status(uri, access, size, offset=None, body=b""):
         return committed
 
 
-def resumable(directory, parent, name, mime, access, packed, *, file_id, item, raw_sha):
+def resumable(directory, parent, name, mime, access, packed, *, file_id, item, raw_sha, control_ids=None):
+    if control_ids is not None:
+        from .drive_retry import reserved_writes
+
+        prefix = f"RD_UPLOAD_{file_id}"
+        names = [f"{prefix}_INTENT.json", *(f"{prefix}_{i}.json" for i in range(MAX_SESSIONS))]
+        require(len(set(control_ids)) == len(control_ids) == CONTROL_IDS, "DRIVE_RESUMABLE_RESERVED_CONTROL_IDS")
+        with reserved_writes({directory: dict(zip(names, control_ids, strict=True))}):
+            return _resumable(directory, parent, name, mime, access, packed, file_id=file_id, item=item, raw_sha=raw_sha)
+    return _resumable(directory, parent, name, mime, access, packed, file_id=file_id, item=item, raw_sha=raw_sha)
+
+
+def _resumable(directory, parent, name, mime, access, packed, *, file_id, item, raw_sha):
     from .bulk_batch import metadata, verified_path
 
     streamed = hasattr(packed, "chunk_at")

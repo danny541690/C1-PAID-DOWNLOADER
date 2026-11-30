@@ -14,7 +14,7 @@ from urllib.request import Request, build_opener
 from uuid import uuid4
 
 from .archive import archive_plan, compress_original
-from .drive_retry import ATTEMPTS, RetryDue, log_attempt, rc_policy, retry_read, transient
+from .drive_retry import ATTEMPTS, RetryDue, log_attempt, rc_policy, recovery_policy, retry_read, transient
 from .live_preflight import NoRedirect, read_json
 
 BASE = "https://www.googleapis.com/drive/v3"
@@ -77,7 +77,8 @@ def _resolve_create(parent, name, file_id, access, failure):
             return item
         if attempt + 1 < attempts:
             sleep(2 ** attempt)
-    if rc_policy() and transient(failure):
+    reserved_collision = file_id is not None and isinstance(failure, HTTPError) and failure.code == 409
+    if rc_policy() and (transient(failure) or reserved_collision):
         from time import time
 
         raise RetryDue("DRIVE_CREATE_READBACK", failure, time()) from failure
@@ -85,6 +86,36 @@ def _resolve_create(parent, name, file_id, access, failure):
 
 
 def ensure(parent, name, mime, access, content=None, *, create, file_id=None, lookup=True, read_winner=False):
+    policy = rc_policy()
+    if create and policy and file_id is None and lookup:
+        existing = find(parent, name, access)
+        if existing is not None:
+            found = _verified_child(existing, parent, name, mime, None)
+            if content is not None and read_drive_bytes(found, access, len(content)) != content:
+                raise RuntimeError("Drive child readback content mismatch")
+            return found
+        ids = read_json(f"{BASE}/files/generateIds?count=1&space=drive", access)["ids"]
+        if len(ids) != 1:
+            raise RuntimeError("DRIVE_RESERVED_ID_COUNT")
+        file_id, lookup = ids[0], False
+    if not create or policy != "shared":
+        return _ensure(parent, name, mime, access, content, create=create, file_id=file_id, lookup=lookup, read_winner=read_winner)
+
+    def guarded():
+        with recovery_policy(deferred=True):
+            return _ensure(parent, name, mime, access, content, create=True, file_id=file_id, lookup=lookup, read_winner=read_winner)
+
+    return retry_read(guarded, "DRIVE_RESERVED_CREATE")
+
+
+def _verified_child(existing, parent, name, mime, file_id):
+    if (existing["name"] != name or existing["mimeType"] != mime or existing["parents"] != [parent] or existing["trashed"]
+            or file_id is not None and existing["id"] != file_id):
+        raise RuntimeError("Drive child readback identity mismatch")
+    return existing["id"]
+
+
+def _ensure(parent, name, mime, access, content=None, *, create, file_id=None, lookup=True, read_winner=False):
     if not lookup and (not create or file_id is None):
         raise ValueError("a direct create needs a reserved Drive ID")
     if read_winner and (lookup or file_id is None):
@@ -135,16 +166,11 @@ def ensure(parent, name, mime, access, content=None, *, create, file_id=None, lo
                 raise
             uncertain = True
             existing = _resolve_create(parent, name, file_id, access, error)
-    if (
-        existing["name"] != name or existing["mimeType"] != mime
-        or existing["parents"] != [parent] or existing["trashed"]
-        or (file_id is not None and existing["id"] != file_id)
-    ):
-        raise RuntimeError("Drive child readback identity mismatch")
+    confirmed = _verified_child(existing, parent, name, mime, file_id)
     if (uncertain or adopted and rc_policy() and file_id is not None) and content is not None and not read_winner:
         if read_drive_bytes(existing["id"], access, len(content)) != content:
             raise RuntimeError("Drive child readback content mismatch")
-    return existing["id"]
+    return confirmed
 
 
 def run(*, create):

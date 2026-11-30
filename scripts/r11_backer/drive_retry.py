@@ -1,7 +1,7 @@
 """Bounded Drive read retries. Callers reconcile write outcomes separately."""
 
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from http.client import IncompleteRead
 from random import uniform
 import re
@@ -19,6 +19,7 @@ RC_ATTEMPTS = 6
 RC_DELAY_SECONDS = 60
 _context = ContextVar("drive_retry_context", default=("drive", "none"))
 _policy = ContextVar("drive_recovery_policy", default=None)
+_write_ids = ContextVar("drive_reserved_write_ids", default=None)
 
 
 class RetryDue(OSError):
@@ -41,6 +42,27 @@ def recovery_policy(*, deferred=False):
 
 def rc_policy():
     return _policy.get()
+
+
+def submit(executor, function, /, *args, **kwargs):
+    return executor.submit(copy_context().run, function, *args, **kwargs)
+
+
+def map_context(executor, function, values):
+    return (future.result() for future in [submit(executor, function, value) for value in values])
+
+
+@contextmanager
+def reserved_writes(ids):
+    token = _write_ids.set(ids)
+    try:
+        yield
+    finally:
+        _write_ids.reset(token)
+
+
+def reserved_id(parent, name):
+    return (_write_ids.get() or {}).get(parent, {}).get(name)
 
 
 def error_message(error):
@@ -81,9 +103,10 @@ def transient(error):
 
                 body = error.read(16384) if error.fp else b""
                 error.fp = BytesIO(body)
-                error.r12_rate_limit = any(marker in body for marker in (b"userRateLimitExceeded", b"rateLimitExceeded", b"RATE_LIMIT_EXCEEDED"))
-            return bool(header or error.r12_rate_limit)
-        return error.code in (402, 408, 429) or 500 <= error.code < 600
+                error.r12_rate_limit = bool(header and not body) or any(marker in body for marker in
+                    (b"userRateLimitExceeded", b"rateLimitExceeded", b"RATE_LIMIT_EXCEEDED"))
+            return error.r12_rate_limit
+        return error.code in (408, 429) or 500 <= error.code < 600
     if isinstance(error, URLError):
         reason = error.reason
         if isinstance(reason, str):

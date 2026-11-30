@@ -6,7 +6,7 @@ from datetime import datetime
 from math import ceil
 import json
 import os
-from time import monotonic, time
+from time import monotonic, sleep, time
 
 from . import autonomous_quota as quota, bronze_dispatch, bronze_ledgers, bulk_batch, executable_manifest_v26 as manifest, rc_governance, rc_pipeline, rc_schedule, release_batch
 from .archive import compress_original
@@ -14,7 +14,7 @@ from .bronze_capture import POLICY, VERIFIED
 from .bulk_manifest import SNAPSHOT_ZONE, packed_limit
 from .cross_run_ledger import DriveJournal
 from .drive_pilot import ROOT, ensure, find, read_drive_bytes, token
-from .drive_retry import error_class, recovery_policy
+from .drive_retry import RC_DELAY_SECONDS, error_class, map_context, recovery_policy
 from .final_readiness_v2 import Context, original, private_path, snapshot
 from .full_release_evidence import (
     BRANCH, CAMPAIGN, INDEX_SHA, WORKFLOW, Sealed, EvidenceStore, actual_receipt_readback, approval,
@@ -31,6 +31,7 @@ from .v25_account import FinMindTransport
 from .v26_acceptance import coverage_inventory
 from .v26_capacity import CapacityGuard, FLOOR, LEDGER_BUFFER, flight_bytes, observed_drive
 from . import rd_balance_probe, rd_contracts, rd_governance, rd_large, rd_probe, rd_quota, rd_repairs
+from . import re_accept, re_governance
 
 NAMESPACE = "full_history_v26"
 QUEUE_ORDER = ("certified", "inherited", "normal", "exploration")
@@ -62,6 +63,14 @@ def workflow_output(name, value):
             print(f"{name}={value}", file=target)
 
 
+def publish_next(result):
+    workflow_output("continue_now", str(result["continue_now"]).lower())
+    workflow_output("control_state", result["state"])
+    if "recovery_batch" in result:
+        workflow_output("recovery_batch", result["recovery_batch"])
+        workflow_output("recovery_eligible", str(result["recovery_eligible"]).lower())
+
+
 def here(name, parent, access, *, create):
     from .v24_regression import private_child
 
@@ -81,6 +90,7 @@ class Runtime:
         self.capture = authorization.get("policy") == POLICY
         self.rc = authorization.get("rc")
         self.rd = authorization.get("rd")
+        self.re = authorization.get("re")
         self._rd_profile = None
         self.legacy_master = legacy_master or master
         self.run = int(os.environ["GITHUB_RUN_ID"])
@@ -143,7 +153,7 @@ class Runtime:
 
         names = sorted({row["batch"] for row in rows})
         with ThreadPoolExecutor(max_workers=8) as pool:
-            batches = dict(zip(names, pool.map(one, names), strict=True))
+            batches = dict(zip(names, map_context(pool, one, names), strict=True))
         mapped, unmapped = [], []
         for row in rows:
             match = batches[row["batch"]].get(row["task_id"])
@@ -178,6 +188,8 @@ class Runtime:
             rc_governance.verify_master(self.master, rec, value, self.rc)
         if self.rd:
             rd_governance.verify_control(rec, value, self.rd)
+        if self.re:
+            re_governance.verify_control(rec, value, self.re)
         return rec, value
 
     def reserve_directory(self, batch_number, *, create=False):
@@ -210,7 +222,8 @@ class Runtime:
     def transport(self, batch, *, account_view=None, case_probe=False):
         broker_type = rd_quota.AccountBroker if self.rd and not case_probe else quota.AccountBroker
         owner = f"{self.run}:{self.attempt}:{CAMPAIGN}"
-        broker = broker_type(self.account(), owner, current_view=account_view)
+        tuning = {"coalesce": bool(self.re)} if broker_type is rd_quota.AccountBroker else {}
+        broker = broker_type(self.account(), owner, current_view=account_view, **tuning)
         broker.acquire()
         try:
             if self.isolation:
@@ -276,7 +289,7 @@ class Runtime:
                     repairs = [v["item"] | {"rc_prior_repair": v["incident"], "legacy_repair": True} for v in repair]
                     drained = len(repair) == len(available)
                 batch = bulk_batch.prepare_windows(index, repairs + selected, batch_store, self.access, staging,
-                    self.resolve_destination, capture=True) | {
+                    self.resolve_destination, capture=True, durable_uploads=bool(self.re)) | {
                     "v26_cursor": control["cursors"][queue], "v26_next_cursor": control["cursors"][queue],
                     "rc_cursor": start, "rc_next_cursor": finish, "v26_exhausted": exhausted and drained,
                     "v26_overlap_holds": holds}
@@ -288,7 +301,7 @@ class Runtime:
                 records = baseline["waiting" if queue == "inherited" else "legacy_repair"]
                 selected = records[start:start + control.get("active_batch_target", self.step_limit)]
                 batch = prepare_windows(index, selected, batch_store, self.access, staging, self.resolve_destination,
-                                        capture=self.capture) | {
+                                        capture=self.capture, durable_uploads=bool(self.re)) | {
                     "v26_cursor": {offset: start}, "v26_next_cursor": {offset: start + len(selected)},
                     "v26_exhausted": start + len(selected) >= len(records), "v26_overlap_holds": []}
             else:
@@ -297,7 +310,8 @@ class Runtime:
                 capture = datetime.now(SNAPSHOT_ZONE).isoformat()
                 batch = prepare_native_segment(index, self.sealed.read, batch_store, self.access, staging,
                        resolve_destination=self.resolve_destination, cursor=control["cursors"][queue], limit=limit,
-                       known_requests=baseline["coverage"]["exact"], capture_at=capture, capture=self.capture)
+                       known_requests=baseline["coverage"]["exact"], capture_at=capture, capture=self.capture,
+                       durable_uploads=bool(self.re))
                 if self.isolation:
                     batch["v26_exhausted"] = True
             batch |= {"campaign": CAMPAIGN, "release_sha256": self.auth["sha256"], "queue": queue,
@@ -334,6 +348,8 @@ class Runtime:
                 control["rd_stream_sha256"] = stream["sha256"]
             if series := self.rd.get("series"):
                 control["rd_series_sha256"] = series["sha256"]
+        if self.re:
+            control["re_release_sha256"] = self.re["sha256"]
         rec = advance(self.master, rec, **{NAMESPACE: control})
         return rec, control, batch, batch_store, None
 
@@ -350,7 +366,7 @@ class Runtime:
             return verified or baseline["coverage"].get("sources", {}).get(key), bool(verified)
 
         with ThreadPoolExecutor(max_workers=8) as pool:
-            for item, (receipt, exact) in zip(batch["items"], pool.map(lookup, batch["items"]), strict=True):
+            for item, (receipt, exact) in zip(batch["items"], map_context(pool, lookup, batch["items"]), strict=True):
                 value["tasks"][item["task_id"]]["ready_at"] = batch["created_at"]
                 if receipt:
                     value["tasks"][item["task_id"]] |= {"status": "REUSED", "receipt": receipt}
@@ -478,8 +494,12 @@ class Runtime:
                     "physical_primary_attempt_events": len(row["state"]["events"]) - before,
                     "capacity": row["state"].get("capacity_guard")}
 
-    def accept(self):
+    def accept(self, expected_batch=None):
         rec, current = self.state()
+        if expected_batch is not None:
+            active = current["active"]
+            if not active or active["ordinal"] != expected_batch:
+                return {"state": "RECOVERY_BATCH_NO_LONGER_ACTIVE"}
         batch, store = self.active_batch(current)
         if batch is None:
             return {"state": "NO_ACTIVE_BATCH"}
@@ -488,6 +508,8 @@ class Runtime:
                 row = store.head()
                 if any(t["status"] not in bronze_ledgers.TERMINAL for t in row["state"]["tasks"].values()):
                     return {"state": "BATCH_REMAINS_OPEN", "states": count_status(row["state"])}
+                if self.re:
+                    return re_accept.finalize(self, rec, current, batch, store, row)
                 archived = self.commit_capture_receipts(rec, current, batch, row)
                 return self.commit_master(rec, current, batch, archived)
             guard = CapacityGuard(self.available)
@@ -511,7 +533,7 @@ class Runtime:
         archived = self.commit_receipts(current, batch, row, evidence)
         return self.commit_master(rec, current, batch, archived)
 
-    def commit_capture_receipts(self, master, control, batch, record):
+    def commit_capture_receipts(self, master, control, batch, record, *, frozen_quota=None):
         active = control["active"]
         folder = active["folder_id"]
         if find(folder, SUMMARY, self.access):
@@ -524,8 +546,11 @@ class Runtime:
         if self.rc:
             from . import rc_ledgers
 
-            result["artifacts"].update(rc_ledgers.commit(batch, record, result, folder, self.account(), self.access, master))
-            result["rc_final_run"] = record["state"].get("rc_run_metrics", {}).get(str(self.run))
+            result["artifacts"].update(rc_ledgers.commit(batch, record, result, folder, self.account(), self.access, master,
+                                                      frozen_quota=frozen_quota))
+            metrics = record["state"].get("rc_run_metrics", {})
+            result["rc_final_run"] = max(metrics.values(), key=lambda row: (row["started_at"], row["run_id"]),
+                                         default=None) if frozen_quota is not None else metrics.get(str(self.run))
             if self.rd:
                 acted, fixed = rd_contracts.completed_repairs(batch, record["state"]["tasks"])
                 parent_states = {parent["request_id"]: parent.get("original_status", "REPAIR") for item in batch["items"]
@@ -667,11 +692,13 @@ class Runtime:
             return {"state": bronze_ledgers.close_state(current) if capture else "COMPLETE", "continue_now": False}
         if not current["first_receipt_verified"] and current["slot"] > 0:
             return {"state": "HOLD_ENGINE" if capture else "FIRST_BATCH_UNVERIFIED", "continue_now": False}
-        _, book, _ = quota.open_book(self.account(), parallel=bool(getattr(self, "rd", None)))
         now = int(time())
         batch, store = self.active_batch(current)
         execution = store.head() if batch else None
         can_commit = bool(rc and execution and all(task["status"] in bronze_ledgers.TERMINAL for task in execution["state"]["tasks"].values()))
+        if can_commit and getattr(self, "re", None):
+            return re_accept.disposition(execution, current["active"], now)
+        _, book, _ = quota.open_book(self.account(), parallel=bool(getattr(self, "rd", None)))
         drive_only = bool(rc and execution and any(task["status"] in {"REQUESTING", "STAGED"} and rc_pipeline.due(task) <= now
                                                         for task in execution["state"]["tasks"].values()))
         if can_commit:
@@ -709,7 +736,7 @@ def live_runtime(access, sealed, release_file, phase):
             os.environ.get("GITHUB_REPOSITORY") == "danny541690/C1-PAID-DOWNLOADER" and
             os.environ.get("R12R_WORKFLOW_INVOKE") == WORKFLOW, "V26R_OFFICIAL_WORKFLOW_REQUIRED")
     active_id = os.environ.get("R12R_ACTIVE_RELEASE_FILE_ID")
-    rc_refs = {rc_governance.INITIAL_TAG, rc_governance.TAG} | rd_governance.TAGS
+    rc_refs = {rc_governance.INITIAL_TAG, rc_governance.TAG, re_governance.TAG} | rd_governance.TAGS
     rc = os.environ.get("R12R_DEPLOY_REF") in rc_refs
     authorized = rc_governance.verify_deployment(sealed, release_file, active_id, phase) if rc else approval(sealed, release_file, active_id)
     rb_governance.verify_release(sealed, authorized, WORKFLOW)
@@ -734,12 +761,14 @@ def live_runtime(access, sealed, release_file, phase):
             rc_governance.anchored(master, rd["master"])
             if stream := rd.get("stream"):
                 rc_governance.anchored(master, stream["master"])
+            if re := authorized.get("re"):
+                rc_governance.anchored(master, re["master"])
     bronze = private_path(access, ROOT, "20_BRONZE")
     return Runtime(access, sealed, authorized, parent, master, bronze, legacy_master=old_master)
 
 
 def run_cli(args):
-    if os.environ.get("R12R_DEPLOY_REF") in {rc_governance.INITIAL_TAG, rc_governance.TAG} | rd_governance.TAGS:
+    if os.environ.get("R12R_DEPLOY_REF") in {rc_governance.INITIAL_TAG, rc_governance.TAG, re_governance.TAG} | rd_governance.TAGS:
         with recovery_policy():
             return run_controller(args)
     return run_controller(args)
@@ -759,17 +788,29 @@ def run_controller(args):
         if target.rc:
             target.state()
         result = {"state": "ADMITTED", "campaign": CAMPAIGN}
+        if target.re:
+            publish_next(target.next_action())
         workflow_output("admitted", "true")
     elif args.phase == "accept":
         result = target.accept()
+        workflow_output("batch_committed", str(result["state"].startswith("MASTER_COMMITTED")).lower())
+    elif args.phase == "recover-accept":
+        require(target.re and args.expected_batch is not None and "FINMIND_BACKER_TOKEN" not in os.environ,
+                "RE_RECOVERY_REQUIRES_TERMINAL_BATCH_AND_NO_SOURCE_TOKEN")
+        state = target.next_action(check_capacity=False)
+        if state.get("recovery_batch") == args.expected_batch and state["state"] == re_accept.WAIT:
+            delay = state["retry_at"] - time()
+            if 0 < delay <= RC_DELAY_SECONDS:
+                sleep(delay)
+        result = target.accept(expected_batch=args.expected_batch)
+        workflow_output("recovery_committed", str(result["state"].startswith("MASTER_COMMITTED")).lower())
     elif args.phase == "progress":
         from .rb_progress import publish
 
         result = publish(target)
     elif args.phase == "next":
         result = target.next_action()
-        workflow_output("continue_now", "true" if result["continue_now"] else "false")
-        workflow_output("control_state", result["state"])
+        publish_next(result)
     else:
         result = target.dispatch(args.phase, interrupt=args.interrupt_after_stage)
     print(json.dumps(result | {"campaign": CAMPAIGN, "execution_profile": args.profile}, sort_keys=True))

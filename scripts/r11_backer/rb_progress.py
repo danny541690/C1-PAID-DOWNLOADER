@@ -4,6 +4,7 @@ from datetime import datetime
 import os
 
 from . import autonomous_quota as quota, bronze_ledgers, rb_governance as rb, rc_governance as rc, rd_governance as rd
+from . import re_accept, re_governance as re
 from .bronze_capture import POLICY, VERIFIED
 from .bulk_manifest import SNAPSHOT_ZONE
 from .final_readiness_v2 import TASK_ID, private_path
@@ -22,8 +23,11 @@ def publish(runtime):
     action = runtime.next_action()
     current_rc = getattr(runtime, "rc", None)
     current_rd = getattr(runtime, "rd", None)
+    current_re = getattr(runtime, "re", None)
     spec = rd.SPEC_SHA if current_rd else rc.SPEC_SHA if current_rc else rb.SPEC_SHA
     root = current_rd["evidence_folder_id"] if current_rd else rc.spec_folder(runtime.sealed) if current_rc else rb.version(runtime.sealed)
+    if current_re:
+        spec, root = re.SPEC_SHA, current_re["evidence_folder_id"]
     destination = private_path(access, root, "PRODUCTION", create=True)
     ledger, book, _ = quota.open_book(runtime.account(), parallel=bool(current_rd))
     counts = control["totals"]
@@ -67,6 +71,12 @@ def publish(runtime):
         value["rd_repairs_acted"] = len(control.get("rd_repairs_acted", []))
         value["rd_repairs_fixed"] = len(control.get("rd_repairs_fixed", []))
         value["rd_isolated_contract_shapes"] = sorted(k for k, v in control.get("rd_circuit", {}).items() if len(v["request_ids"]) >= 2)
+    if current_re:
+        value["re_release"] = {k: current_re[k] for k in ("file_id", "sha256", "qualification_run")}
+        recovery = active["state"].get(re_accept.KEY) if active else None
+        if recovery:
+            value["accept_recovery"] = {"attempts": recovery["attempts"], "terminal": recovery["terminal"],
+                                        "state": action["state"], "retry_at": action.get("retry_at")}
     progress = f"PRODUCTION_PROGRESS_{runtime.run}_{runtime.attempt}.json"
     progress_id = write_json(destination, progress, value, access)
     if last and control["first_receipt_verified"] and not any(counts.get(k, 0) for k in ("REUSED",)) and valid == 1:
@@ -82,7 +92,7 @@ def publish(runtime):
         event = {"task_id": TASK_ID, "spec_sha256": spec, "state": action["state"], "campaign": CAMPAIGN,
                  "run_id": runtime.run, "attempt": runtime.attempt, "commit": value["commit"], "master": value["master"],
                  "classification": "EVIDENCE", "progress_file_id": progress_id, "progress_sha256": digest(encode(value))}
-        version = "RD" if current_rd else "RC" if current_rc else "RB"
+        version = "RE" if current_re else "RD" if current_rd else "RC" if current_rc else "RB"
         if current_rc:
             write_json(destination, f"H_HISTORY_{runtime.run}_{runtime.attempt}.json", event | {
                 "jobs": jobs, "active_download": value["active_download"], "paid_http_requests": 0}, access)

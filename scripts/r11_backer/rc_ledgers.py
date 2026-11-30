@@ -6,12 +6,17 @@ from concurrent.futures import ThreadPoolExecutor
 from . import autonomous_quota as quota, bronze_ledgers
 from .bronze_capture import VERIFIED
 from .bulk_manifest import receipt_id
-from .drive_retry import recovery_policy
+from .drive_retry import map_context
 from .integration_pilot import digest, encode
 from .live_recovery_canary import write_json
 from .quota import HOUR_MS, TOTAL_LIMIT
 from .rc_schedule import LANES
 from .release_rehearsal import require
+
+REPORTS = (*[f"{lane}_LEDGER.json" for lane in LANES], "B09_ERROR_LEDGER.json", "B10_ACCEPTANCE_LEDGER.json",
+           "COVERAGE_LEDGER.json", "COVERAGE_REUSE_REPORT.json", "QUOTA_JOURNAL.json", "LANE_LEDGER_RECONCILIATION.json",
+           "RETRY_ERROR_HISTORY.json", "THROUGHPUT_REPORT.json", "B00_LATENCY_BREAKDOWN.json",
+           "EIGHT_LANE_LOAD_BALANCING_REPORT.json", "MASTER_RECONCILIATION_REPORT.json")
 
 
 def rows_for(batch, execution, result):
@@ -127,31 +132,38 @@ def rows_for(batch, execution, result):
                        "execution_lanes": {lane: len(artifacts[f"{lane}_LEDGER.json"]["executed_attempts"]) for lane in LANES}}
 
 
-def commit(batch, execution, result, folder, account, access, master):
-    artifacts, identities = rows_for(batch, execution, result)
-    latest, book, _ = quota.open_book(account, parallel="rd_policy" in batch)
+def quota_snapshot(account, *, parallel):
+    latest, book, _ = quota.open_book(account, parallel=parallel)
     rolling = [event for event in book["events"] if event["charge"] > book["time_ms"] - HOUR_MS]
     actual = [x for x in rolling if x.get("started") is not None]
     uncertain = [x for x in rolling if not x.get("known") and x.get("status") != "NOT_SENT"]
-    binding = {"batch": batch["batch_number"], "batch_checkpoint_sha256": digest(encode(execution)),
-               "manifest_sha256": batch["index_sha256"], "previous_master_sha256": digest(encode(master)),
-               "expected_master_sequence": master["sequence"] + 1}
-    artifacts["QUOTA_JOURNAL.json"] = {"account_folder_id": account.parent, "sequence": latest["sequence"],
+    return {"account_folder_id": account.parent, "sequence": latest["sequence"],
         "checkpoint_sha256": digest(encode(latest)), "as_of_ms": book["time_ms"], "rolling_reservations": rolling,
         "confirmed_source_calls": len(actual), "unknown_reservations": len(uncertain),
         "utilization_of_1600": round(len(actual) / TOTAL_LIMIT, 4), "rebalance": book["rebalance"]}
+
+
+def commit(batch, execution, result, folder, account, access, master, *, frozen_quota=None):
+    artifacts, identities = rows_for(batch, execution, result)
+    snapshot = frozen_quota if frozen_quota is not None else quota_snapshot(account, parallel="rd_policy" in batch)
+    require(snapshot["account_folder_id"] == account.parent, "B10_QUOTA_SNAPSHOT_ACCOUNT")
+    rolling, actual = snapshot["rolling_reservations"], snapshot["confirmed_source_calls"]
+    binding = {"batch": batch["batch_number"], "batch_checkpoint_sha256": digest(encode(execution)),
+               "manifest_sha256": batch["index_sha256"], "previous_master_sha256": digest(encode(master)),
+               "expected_master_sequence": master["sequence"] + 1}
+    artifacts["QUOTA_JOURNAL.json"] = snapshot
     artifacts["LANE_LEDGER_RECONCILIATION.json"] = identities
     artifacts["RETRY_ERROR_HISTORY.json"] = artifacts["B09_ERROR_LEDGER.json"]
     artifacts["THROUGHPUT_REPORT.json"] = {
         "runs": execution["state"].get("rc_run_metrics", {}), "approved_hourly_ceiling": TOTAL_LIMIT,
-        "hourly_volume_target": 1280, "rolling_actual_at_last_account_event": len(actual),
+        "hourly_volume_target": 1280, "rolling_actual_at_last_account_event": actual,
         "counts_by_state": result["states"], "new_packed_bytes": sum(r["proof"]["bytes"] for r in result["receipts"].values()),
         "observed_rows_without_dedup": sum(r["proof"]["rows"] for r in result["receipts"].values()),
         "capacity": execution["state"].get("capacity_guard")}
     if "rd_policy" in batch:
         artifacts["B00_LATENCY_BREAKDOWN.json"] = {"runs": execution["state"].get("rc_run_metrics", {}),
-                                                   "rolling_reservations": len(rolling), "rolling_confirmed": len(actual),
-                                                   "account_last_event_at_ms": book["time_ms"]}
+                                                   "rolling_reservations": len(rolling), "rolling_confirmed": actual,
+                                                   "account_last_event_at_ms": snapshot["as_of_ms"]}
         artifacts["EIGHT_LANE_LOAD_BALANCING_REPORT.json"] = {
             "execution_lanes": identities["execution_lanes"], "logical_lanes": identities["lanes"]}
     artifacts["MASTER_RECONCILIATION_REPORT.json"] = {
@@ -163,8 +175,9 @@ def commit(batch, execution, result, folder, account, access, master):
     def write(entry):
         name, value = entry
         content = binding | value
-        with recovery_policy():
-            return name, {"file_id": write_json(folder, name, content, access), "sha256": digest(encode(content))}
+        return name, {"file_id": write_json(folder, name, content, access), "sha256": digest(encode(content))}
 
+    if "rd_policy" in batch:
+        require(set(artifacts) == set(REPORTS), "BRONZE_AUDIT_ROSTER_CHANGED")
     with ThreadPoolExecutor(max_workers=4) as pool:
-        return dict(pool.map(write, artifacts.items()))
+        return dict(map_context(pool, write, artifacts.items()))

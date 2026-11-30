@@ -58,7 +58,7 @@ def verify_master(master, record, control, amendment):
 
 
 def verify_deployment(sealed, file_id, active_id, phase):
-    from . import rd_governance
+    from . import rd_governance, re_governance
 
     require(phase != "launch", "RC_RESUME_ONLY")
     root = spec_folder(sealed)
@@ -90,8 +90,8 @@ def verify_deployment(sealed, file_id, active_id, phase):
             proof["state"] == "READY_FOR_RC_RESUME" and proof["paid_http_requests"] == 0 and
             proof["tested_count"] > 0 and proof["restored_staging_count"] == 10, "RC_QUALIFICATION_EVIDENCE")
     tag = os.environ["R12R_DEPLOY_REF"]
-    require(tag in {INITIAL_TAG, TAG} | rd_governance.TAGS, "RC_UNRECOGNIZED_DEPLOY_REF")
-    rd = None
+    require(tag in {INITIAL_TAG, TAG, re_governance.TAG} | rd_governance.TAGS, "RC_UNRECOGNIZED_DEPLOY_REF")
+    rd = re = None
     if tag == INITIAL_TAG:
         require(value["commit"] == checkout, "RC_INITIAL_DEPLOYMENT_SHA")
         supplement = None
@@ -103,8 +103,11 @@ def verify_deployment(sealed, file_id, active_id, phase):
         rd = rd_governance.approval(sealed, github, folder, supplement, primary)
         if tag != rd_governance.TAG:
             rd["stream"] = rd_governance.stream_approval(sealed, github, folder, rd, rd_governance.STREAM_COMMIT)
-        if tag == rd_governance.SERIES_TAG:
-            rd["series"] = rd_governance.series_approval(sealed, github, folder, rd, checkout)
+        if tag in {rd_governance.SERIES_TAG, re_governance.TAG}:
+            p2 = re_governance.PARENT if tag == re_governance.TAG else checkout
+            rd["series"] = rd_governance.series_approval(sealed, github, folder, rd, p2)
+        if tag == re_governance.TAG:
+            re = re_governance.approval(sealed, github, folder, rd["series"], checkout)
     dep = github.json(f"/git/ref/{tag.removeprefix('refs/')}")
     require(dep["object"] == {"sha": checkout, "type": "commit", "url": dep["object"]["url"]}, "RC_PRODUCTION_TAG_CHANGED")
     if phase == "admission":
@@ -113,7 +116,7 @@ def verify_deployment(sealed, file_id, active_id, phase):
         local = subprocess.check_output(["git", "rev-parse", f"HEAD:.github/workflows/{WORKFLOW}"], text=True, timeout=10).strip()
         require(registered["sha"] == local, "RC_DEFAULT_WORKFLOW_DEPLOYMENT_MISMATCH")
     return authorization | {"rc": value | {"file_id": ref_id, "sha256": digest(raw), "evidence_folder_id": root,
-                                            "maintenance": supplement}} | ({"rd": rd} if rd else {})
+                                            "maintenance": supplement}} | ({"rd": rd} if rd else {}) | ({"re": re} if re else {})
 
 
 def maintenance_name(checkout):

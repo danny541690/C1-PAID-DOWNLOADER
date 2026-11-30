@@ -35,8 +35,13 @@ def prepare(index, read, journal, access, stage, destination, *, known_requests=
     return prepare_windows(index, windows, journal, access, stage, destination)
 
 
-def prepare_windows(index, windows, journal, access, stage, destination, *, capture=False):
-    count = sum(row["max_pages"] for row in windows)
+def prepare_windows(index, windows, journal, access, stage, destination, *, capture=False, durable_uploads=False):
+    from . import rd_large, rd_upload
+
+    def need_upload_ids(row):
+        return durable_uploads and (rd_large.enabled(row) or packed_limit(row) > rd_upload.THRESHOLD)
+
+    count = sum(row["max_pages"] * (1 + (rd_upload.CONTROL_IDS if need_upload_ids(row) else 0)) for row in windows)
     file_ids = iter(file_id for start in range(0, count, 1000)
                     for file_id in journal.new_ids(min(count - start, 1000)))
     folders = {}
@@ -48,6 +53,9 @@ def prepare_windows(index, windows, journal, access, stage, destination, *, capt
             folders[row["anchor_month"]] = destination(row, access, create=True)
         items.append(row | {"destination": stage if exploratory else folders[row["anchor_month"]],
                             "destination_ids": [next(file_ids) for _ in range(row["max_pages"])]})
+        if need_upload_ids(row):
+            items[-1]["upload_control_ids"] = [[next(file_ids) for _ in range(rd_upload.CONTROL_IDS)]
+                                                for _ in range(row["max_pages"])]
     return {"schema_version": SCHEMA, "stage": stage, "items": items, "index_sha256": digest(encode(index)),
             "capacity": planned_capacity(windows), "held_calendar_months": []}
 
@@ -121,7 +129,8 @@ def stage_blob(manifest, item, pending, packed, access):
     large = rd_large.enabled(item)
     if large or "rd_policy" in manifest and len(packed) > rd_upload.THRESHOLD:
         file_id = rd_upload.resumable(manifest["stage"], manifest["stage"], stage_name(item, pending), GZIP, access, packed,
-                                     file_id=pending["id"], item=item, raw_sha=pending["expected_page"]["raw_sha"])
+                                     file_id=pending["id"], item=item, raw_sha=pending["expected_page"]["raw_sha"],
+                                     control_ids=pending.get("upload_control_ids"))
     else:
         file_id = ensure(manifest["stage"], stage_name(item, pending), GZIP, access, packed, create=True, file_id=pending["id"])
     if large:

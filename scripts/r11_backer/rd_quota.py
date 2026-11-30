@@ -38,7 +38,7 @@ class Ticket:
 
 
 class AccountBroker(quota.AccountBroker):
-    def __init__(self, journal, owner, clock=quota.utc_ms, *, current_view=None):
+    def __init__(self, journal, owner, clock=quota.utc_ms, *, current_view=None, coalesce=False):
         if current_view is None:
             current_view = quota.open_book(journal, parallel=True)
         super().__init__(journal, owner, clock, current_view=current_view)
@@ -46,6 +46,7 @@ class AccountBroker(quota.AccountBroker):
         self.outcomes = {}
         self.first_result = None
         self.latencies = defaultdict(list)
+        self.coalesce = coalesce
 
     @contextmanager
     def timed_lock(self):
@@ -69,23 +70,27 @@ class AccountBroker(quota.AccountBroker):
                 raise quota.Deferred("B00_NEXT_PACED_SLOT", self.book["paused"])
             if self.tickets:
                 raise quota.Deferred("RD_OUTSTANDING_PERMITS")
-            self.flush_due(force=True)
+            if not self.coalesce or len(self.outcomes) > 16 - len(claims):
+                self.flush_due(force=True)
             now = self.clock()
-            limit = self.book["limit"]
-            marks = [x["charge"] for x in self.book["events"]]
-            occupied = {x["id"] for x in self.book["events"]} | set(self.book["preflight"]["attempts"])
-            tail = max((x["charge"] for x in self.book["events"] if not x["known"]), default=0)
-            previous = max(self.book["last_start"] or 0, self.local_start or 0, tail)
+            results = self.result_steps(now)
+            view = quota.apply(self.book, {"action": "transaction", "now": now, "steps": results}) if results else self.book
+            limit = view["limit"]
+            marks = [x["charge"] for x in view["events"]]
+            occupied = {x["id"] for x in view["events"]} | set(view["preflight"]["attempts"])
+            tail = max((x["charge"] for x in view["events"] if not x["known"]), default=0)
+            previous = max(view["last_start"] or 0, self.local_start or 0, tail)
             steps = []
             for claim in claims:
                 identity = claim["grant_id"]
                 require(claim["lane"] in quota.LANES and claim["logical_lane"] in quota.LANES and
                         claim["execution_lane"] in quota.LANES and identity not in occupied, "RD_RESERVATION_IDENTITY")
-                if claim["params"]["dataset"] in self.book["denied"]:
+                if claim["params"]["dataset"] in view["denied"]:
                     continue
                 planned = paced_slot(marks, now + START_LEAD_MS, limit, last_start=previous)
                 if planned >= now + WINDOW_HORIZON_MS:
                     if not steps:
+                        self.flush_due(force=True)
                         raise quota.Deferred("B00_NEXT_PACED_SLOT", planned)
                     break
                 deadline = planned + SEND_GRACE_MS
@@ -99,8 +104,13 @@ class AccountBroker(quota.AccountBroker):
                          "controller_owner": self.owner}
                 steps.append({"action": "reserve", "event": event})
             if not steps:
+                self.flush_due(force=True)
                 return {}
-            self.commit(now, steps, "b00_reservation_drive_cas")
+            if results:
+                self.commit(now, results + steps, "b00_result_reservation_drive_cas")
+                self.clear_results(now)
+            else:
+                self.commit(now, steps, "b00_reservation_drive_cas")
             sha = digest(encode(self.record))
             for step in steps:
                 e = step["event"]
@@ -163,20 +173,26 @@ class AccountBroker(quota.AccountBroker):
             if not self.outcomes or not (force or len(self.outcomes) >= RESULT_BATCH or now - self.first_result >= RESULT_MAX_WAIT_MS):
                 return
             self.assert_writer(now)
-            prior = self.book
-            steps = []
-            events = {x["id"]: x for x in prior["events"]}
-            for identity, outcome in self.outcomes.items():
-                event = events[identity]
-                started = outcome["started"]
-                policy = quota.response_policy(prior, now, kind=event["kind"], scope=event["scope"], code=outcome["code"],
-                    retry_after=outcome["retry_after"], transient=outcome["transient"], observed=outcome["observed"]) if started is not None else {}
-                prior = prior | policy
-                steps.append({"action": "result", "id": identity, "started": started, "status": outcome["status"], "policy": policy})
-            self.commit(now, steps, "b00_result_drive_cas")
-            self.latencies["b00_result_buffer_wait"].append((now - self.first_result) / 1000)
-            self.outcomes.clear()
-            self.first_result = None
+            self.commit(now, self.result_steps(now), "b00_result_drive_cas")
+            self.clear_results(now)
+
+    def result_steps(self, now):
+        prior = self.book
+        steps = []
+        events = {event["id"]: event for event in prior["events"]}
+        for identity, outcome in self.outcomes.items():
+            event = events[identity]
+            started = outcome["started"]
+            policy = quota.response_policy(prior, now, kind=event["kind"], scope=event["scope"], code=outcome["code"],
+                retry_after=outcome["retry_after"], transient=outcome["transient"], observed=outcome["observed"]) if started is not None else {}
+            prior = prior | policy
+            steps.append({"action": "result", "id": identity, "started": started, "status": outcome["status"], "policy": policy})
+        return steps
+
+    def clear_results(self, now):
+        self.latencies["b00_result_buffer_wait"].append((now - self.first_result) / 1000)
+        self.outcomes.clear()
+        self.first_result = None
 
     def close(self):
         if not self.closed:

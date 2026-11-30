@@ -2,7 +2,6 @@
 
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from contextvars import copy_context
 from datetime import datetime
 from http.client import IncompleteRead
 from time import time
@@ -11,7 +10,7 @@ from . import bulk_batch, executable_manifest_v26 as manifest
 from .bronze_capture import POLICY, VERIFIED
 from .bulk_manifest import SNAPSHOT_ZONE, page_label, receipt_id
 from .drive_pilot import ensure, find
-from .drive_retry import error_class, operation_scope, transient
+from .drive_retry import error_class, map_context, operation_scope, reserved_id, submit, transient
 from .integration_pilot import digest, encode, verify_private_folder
 from .live_bronze_admission import advance
 from .live_recovery_canary import read_json_file, write_json
@@ -19,6 +18,8 @@ from .release_rehearsal import RehearsalError, require
 
 TERMINAL = {VERIFIED, "REPAIR", "BLOCKED", "REUSED"}
 FINAL = {"COMPLETE_BRONZE", "COMPLETE_WITH_DOWNLOAD_GAPS"}
+REPORTS = ("DOWNLOAD_LEDGER.json", "DATA_QUALITY_LEDGER.json", "B09_RESULTS.json", "COVERAGE_REPORT.json",
+           "RAW_HANDOVER_QUEUE.json", "SILVER_HANDOVER_QUEUE.json")
 
 
 def query_key(item):
@@ -40,7 +41,8 @@ def accept_original(batch, item, task, access, reference):
             label = page_label(item, position)
             if "rd_policy" in batch and len(packed) > rd_upload.THRESHOLD:
                 file_id = rd_upload.resumable(batch["stage"], parent, label, bulk_batch.GZIP, access, packed,
-                                             file_id=fixed, item=item, raw_sha=page["raw_sha"])
+                                             file_id=fixed, item=item, raw_sha=page["raw_sha"],
+                                             control_ids=item["upload_control_ids"][position] if "upload_control_ids" in item else None)
             else:
                 file_id = ensure(parent, label, bulk_batch.GZIP, access, packed, create=True, file_id=fixed)
             raw, actual = bulk_batch.read_blob(file_id, item, access)
@@ -99,7 +101,7 @@ def accept_batch(batch, record, journal, access, destination, capacity, referenc
                            "accept_history": task.get("accept_history", []) + [{"attempt": attempt, "reason": reason, "at": int(time())}]}
 
     with ThreadPoolExecutor(max_workers=8) as pool:
-        for (item, _), result in zip(work, pool.map(accept_one, work), strict=True):
+        for (item, _), result in zip(work, map_context(pool, accept_one, work), strict=True):
             tasks[item["task_id"]] = result
     if tasks != record["state"]["tasks"]:
         return advance(journal, record, tasks=tasks)
@@ -108,7 +110,7 @@ def accept_batch(batch, record, journal, access, destination, capacity, referenc
 
 def remember(parent, item, receipt, access):
     name = f"REQUEST_{query_key(item)}.json"
-    if find(parent, name, access):
+    if reserved_id(parent, name) is None and find(parent, name, access):
         existing = read_json_file(parent, name, access)
         require(existing["receipt"]["receipt_id"] == receipt["receipt_id"], "BRONZE_EXISTING_QUERY_RECEIPT_COLLISION")
         return
@@ -215,14 +217,13 @@ def summarize(batch, execution, folder, request_index, access, *, master_sequenc
     work = [(item, receipts[item["request_id"]]) for item in batch["items"] if item["request_id"] in receipts]
     # ContextVars do not propagate automatically to executor threads.
     # Each job needs its own copy of the controller recovery policy.
+    require(set(artifacts) == set(REPORTS), "BRONZE_REPORT_ROSTER_CHANGED")
     with ThreadPoolExecutor(max_workers=8) as pool:
-        index_jobs = [pool.submit(copy_context().run, remember, request_index, *pair, access)
-                      for pair in work]
+        artifact_jobs = {name: submit(pool, write_json, folder, name, binding | value, access)
+                         for name, value in artifacts.items()}
+        index_jobs = [submit(pool, remember, request_index, *pair, access) for pair in work]
         for job in index_jobs:
             job.result()
-        artifact_jobs = {name: pool.submit(copy_context().run, write_json, folder, name,
-                                            binding | value, access)
-                         for name, value in artifacts.items()}
         for name, value in artifacts.items():
             refs[name] = {"file_id": artifact_jobs[name].result(),
                           "sha256": digest(encode(binding | value))}

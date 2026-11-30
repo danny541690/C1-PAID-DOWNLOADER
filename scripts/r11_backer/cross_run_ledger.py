@@ -158,7 +158,7 @@ class DriveJournal:
     def read_revisions(self, first, last):
         """Read the immutable quota tail in parallel, retaining the exact file IDs."""
         from concurrent.futures import ThreadPoolExecutor
-        from .drive_retry import recovery_policy
+        from .drive_retry import map_context
 
         if not (0 <= first <= last and last - first < 96):
             return {}
@@ -176,13 +176,12 @@ class DriveJournal:
             number, info = entry
             require(info.get("parents") == [self.parent] and info.get("shared") is False and
                     info.get("trashed") is False and info.get("mimeType") == "application/json", "JOURNAL_FILE_IDENTITY")
-            with recovery_policy():
-                raw = json.loads(read_private_file(info["id"], self.access))
+            raw = json.loads(read_private_file(info["id"], self.access))
             require(raw["sequence"] == number, "JOURNAL_SEQUENCE")
             return number, (info["id"], raw)
 
         with ThreadPoolExecutor(max_workers=8) as pool:
-            return dict(pool.map(read, refs))
+            return dict(map_context(pool, read, refs))
 
 
 def initial_state(manifest):

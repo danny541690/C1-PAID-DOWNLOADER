@@ -1,16 +1,16 @@
 """Resume B00 work and overlap provider reads, Drive staging, and B10 acceptance."""
 
-from collections import Counter
+from collections import Counter, deque
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from http.client import IncompleteRead
 from time import monotonic, sleep, time
 from urllib.error import HTTPError
 
 from . import autonomous_quota as quota, bronze_dispatch as rb, bronze_ledgers, bulk_batch, rd_contracts, rd_lanes, rd_quota
-from . import rd_large
+from . import rd_large, rd_upload
 from .bronze_capture import VERIFIED
 from .bulk_manifest import packed_limit
-from .drive_retry import RC_ATTEMPTS, RC_DELAY_SECONDS, RetryDue, deadline, error_class, error_message, operation_scope, recovery_policy, transient
+from .drive_retry import RC_ATTEMPTS, RC_DELAY_SECONDS, RetryDue, deadline, error_class, error_message, map_context, operation_scope, recovery_policy, submit, transient
 from .live_bronze_admission import advance
 from .quota import REBALANCE_MS, HOUR_MS, retry_deadline
 from .release_rehearsal import require
@@ -94,7 +94,7 @@ def recover_pending(batch, record, journal, access, now, book, run, *, except_ke
         return key, page, None
 
     with ThreadPoolExecutor(max_workers=REPAIR_WORKERS) as pool:
-        for key, page, error in pool.map(inspect, eligible):
+        for key, page, error in map_context(pool, inspect, eligible):
             task, item = tasks[key], original[key]
             pending = task["pending"]
             if error:
@@ -148,6 +148,10 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
     assigned = Counter()
     measurements = {stage: [] for stage in ("quota_and_api", "http", "compression", "drive_upload_readback", "acceptance", "checkpoint")}
     durable = isinstance(broker, rd_quota.AccountBroker)
+    coalesce = durable and broker.coalesce
+    unused_stage_ids = deque()
+    if coalesce:
+        measurements["drive_id_reservation"] = []
     deferrals = 0
     reserve_after = 0
     items = {item["task_id"]: item for item in batch["items"]}
@@ -203,7 +207,7 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
                     if now_ms >= due_ms and (not earlier or now_ms > ticket.grant.deadline):
                         break
                     sleep(min(.05, max(.01, (due_ms - now_ms) / 1000)))
-                future = executor.submit(paced_worker, item, task, ticket)
+                future = submit(executor, paced_worker, item, task, ticket)
                 future.add_done_callback(lambda finished, target=published: complete(finished, target))
             except Exception as error:
                 published.set_exception(error)
@@ -220,7 +224,7 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
             now = int(time())
             if hasattr(broker, "renew_if_needed"):
                 broker.renew_if_needed()
-            if durable:
+            if durable and not coalesce:
                 broker.flush_due()
             tasks, events = dict(record["state"]["tasks"]), list(record["state"]["events"])
             if durable and (closures := rd_contracts.closed_tasks(items, tasks, circuit)):
@@ -232,7 +236,7 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
             for key, (data, source_info) in list(packed_due.items()):
                 task = tasks[key]
                 if key not in busy and task["status"] == "REQUESTING" and task.get("rc_retry_at", 0) <= now and running["drive_upload_readback"] < UPLOAD_WORKERS:
-                    job = uploads.submit(worker, "drive_upload_readback", items[key], task, data)
+                    job = submit(uploads, worker, "drive_upload_readback", items[key], task, data)
                     pending_jobs[job] = ("drive_upload_readback", key, source_info)
                     running["drive_upload_readback"] += 1
                     busy.add(key)
@@ -251,7 +255,7 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
                 if anchor not in folders:
                     folders[anchor] = destination(item, access, create=False)
                 require(item["destination"] == folders[anchor], "RC_BRONZE_DESTINATION_CHANGED")
-                job = acceptance.submit(worker, "acceptance", item, task)
+                job = submit(acceptance, worker, "acceptance", item, task)
                 pending_jobs[job] = ("acceptance", key, None)
                 running["acceptance"] += 1
                 large_accept |= rd_large.enabled(item)
@@ -299,7 +303,15 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
                     occupied = {v.execution_lane for stage, _, v in pending_jobs.values()
                                 if durable and stage == "quota_and_api" and v.execution_lane != "B09"}
                     before_claims = {}
-                    for item, file_id in zip(chosen, journal.new_ids(len(chosen)), strict=True):
+                    if coalesce:
+                        if len(unused_stage_ids) < len(chosen):
+                            began = monotonic()
+                            unused_stage_ids.extend(journal.new_ids(max(len(chosen), min(96, len(items)))))
+                            measurements["drive_id_reservation"].append(monotonic() - began)
+                        files = [unused_stage_ids.popleft() for _ in chosen]
+                    else:
+                        files = journal.new_ids(len(chosen))
+                    for item, file_id in zip(chosen, files, strict=True):
                         key = item["task_id"]
                         pending = rb.pending_request(batch, item, tasks[key], file_id, now, run, attempt_limit=RC_ATTEMPTS)
                         before_claims[key] = tasks[key]
@@ -341,12 +353,14 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
                                 tasks[key] = before_claims[key] | {"retry_after": max(int(time()) + 1, (reserve_after + 999) // 1000)}
                                 changed = True
                         else:
-                            job = source.submit(worker, "quota_and_api", item, tasks[key])
+                            job = submit(source, worker, "quota_and_api", item, tasks[key])
                             pending_jobs[job] = ("quota_and_api", key, None)
                     if durable and changed:
                         persist(tasks, events)
                     if reserved:
-                        pacer.submit(schedule_window, source, reserved)
+                        submit(pacer, schedule_window, source, reserved)
+            if coalesce:
+                broker.flush_due()
             if not pending_jobs:
                 if stopping or all(task["status"] in bronze_ledgers.TERMINAL for task in tasks.values()):
                     break
@@ -400,7 +414,10 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
                         if durable and outcome["message"] in rd_contracts.DETERMINISTIC:
                             rd_contracts.mark_failure(circuit, item, outcome["message"])
                     else:
-                        tasks[key] = task | {"pending": task["pending"] | {"expected_page": outcome["page"]}}
+                        pending = task["pending"] | {"expected_page": outcome["page"]}
+                        if coalesce and (rd_large.enabled(item) or len(data) > rd_upload.THRESHOLD):
+                            pending["upload_control_ids"] = journal.new_ids(rd_upload.CONTROL_IDS)
+                        tasks[key] = task | {"pending": pending}
                         packed_due[key] = (data, outcome)
                 elif stage == "drive_upload_readback":
                     release_buffer(key)

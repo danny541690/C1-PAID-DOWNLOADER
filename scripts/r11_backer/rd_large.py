@@ -162,16 +162,24 @@ def capture(auth, item):
 
 
 def download(file_id, access, limit, *, output=None):
+    from .drive_retry import retry_read
+
     request = Request(f"{BASE}/files/{file_id}?alt=media", headers={
         "Authorization": f"Bearer {access}", "Accept-Encoding": "identity"})
-    with opener(request) as response:
-        stream = Meter(response, limit)
-        while data := stream.read(rd_stream.CHUNK):
-            if output is not None:
-                output.write(data)
-        length = response.headers.get("Content-Length")
-        require(length is None or length.isdecimal() and int(length) == stream.count, "TRUNCATED_CONTENT_LENGTH")
-    return stream.count, stream.sha.hexdigest()
+    def read():
+        if output is not None:
+            output.seek(0)
+            output.truncate()
+        with opener(request) as response:
+            stream = Meter(response, limit)
+            while data := stream.read(rd_stream.CHUNK):
+                if output is not None:
+                    output.write(data)
+            length = response.headers.get("Content-Length")
+            require(length is None or length.isdecimal() and int(length) == stream.count, "TRUNCATED_CONTENT_LENGTH")
+        return stream.count, stream.sha.hexdigest()
+
+    return retry_read(read, "DRIVE_STREAM_READBACK")
 
 
 def readback(parent, name, file_id, item, access):
@@ -219,7 +227,8 @@ def receipt(batch, item, task, access):
         parent, fid = item["destination"], item["destination_ids"][0]
         name = bulk_manifest.page_label(item, 0)
         result_id = rd_upload.resumable(batch["stage"], parent, name, ARCHIVE_MIME, access, packed,
-                                       file_id=fid, item=item, raw_sha=layout["raw_sha"])
+                                       file_id=fid, item=item, raw_sha=layout["raw_sha"],
+                                       control_ids=item["upload_control_ids"][0] if "upload_control_ids" in item else None)
         committed, check = readback(parent, name, result_id, item, access)
         try:
             require(committed.gzip_sha == packed.gzip_sha and check == layout and len(committed) == len(packed), "BRONZE_DRIVE_READBACK_MISMATCH")
