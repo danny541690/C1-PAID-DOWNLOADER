@@ -406,7 +406,7 @@ def accept_segment(folder, manifest, journal, record, master_journal, master, ac
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("phase", choices=("admission", "launch", "continue", "accept", "recover-accept", "next", "resume", "progress",
+    parser.add_argument("phase", choices=("admission", "publish-release", "launch", "continue", "accept", "recover-accept", "next", "resume", "progress",
                                           "validate-native", "validate-autonomous-quota", "validate-executable-manifest",
                                           "validate-recovery"))
     parser.add_argument("--profile", default="production", choices=("production", "integration"))

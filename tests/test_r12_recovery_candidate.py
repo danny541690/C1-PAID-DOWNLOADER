@@ -159,6 +159,15 @@ class TerminalBatchRecoveryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "RE_ACTIVE_RELEASE_CHANGED"):
             re_governance.verify_control(record, control | {"re_release_sha256": "wrong"}, approval)
 
+    def test_publication_declines_an_account_writer_even_with_an_idle_master(self):
+        args = SimpleNamespace(profile="live", interrupt_after_stage=False, release_file="fixture", phase="publish-release")
+        runtime = SimpleNamespace(re=True, isolation=False, state=lambda: ({"sequence": 12}, {"active": None}), account=lambda: None)
+        with patch.object(production_full_history, "token"), patch.object(production_full_history, "Sealed"), \
+                patch.object(production_full_history, "live_runtime", return_value=runtime), \
+                patch.object(quota, "open_book", return_value=({"sequence": 18}, {"lease": {"owner": "prior"}}, None)):
+            with self.assertRaisesRegex(ValueError, "RE_TAG_REQUIRES_IDLE_MASTER_AND_ACCOUNT"):
+                production_full_history.run_controller(args)
+
 
 class CoalescedQuotaTests(unittest.TestCase):
     def test_commits_old_results_and_new_permits_in_one_replayable_revision(self):

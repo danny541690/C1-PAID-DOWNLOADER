@@ -757,7 +757,7 @@ def live_runtime(access, sealed, release_file, phase):
         parent = here(f"RELEASE_{release_file}", campaign, access, create=phase == "launch")
         if rc and phase == "admission" and (patch := authorized["rc"]["maintenance"]):
             rc_governance.anchored(master, patch["master"])
-        if phase == "admission" and (rd := authorized.get("rd")):
+        if phase in {"admission", "publish-release"} and (rd := authorized.get("rd")):
             rc_governance.anchored(master, rd["master"])
             if stream := rd.get("stream"):
                 rc_governance.anchored(master, stream["master"])
@@ -784,7 +784,15 @@ def run_controller(args):
     else:
         require(not args.interrupt_after_stage, "V26R_SIMULATION_FLAG_FORBIDDEN")
         target = live_runtime(access, sealed, args.release_file, args.phase)
-    if args.phase == "admission":
+    if args.phase == "publish-release":
+        require(target.re and not target.isolation and "FINMIND_BACKER_TOKEN" not in os.environ,
+                "RE_TAG_PUBLICATION_WITHOUT_SOURCE_TOKEN")
+        master, control = target.state()
+        account, book, _ = quota.open_book(target.account(), parallel=True)
+        require(not control.get("re_release_sha256") and not control["active"] and book["lease"] is None,
+                "RE_TAG_REQUIRES_IDLE_MASTER_AND_ACCOUNT")
+        result = {"state": "RE_TAG_AUTHORIZED", "master_sequence": master["sequence"], "account_sequence": account["sequence"]}
+    elif args.phase == "admission":
         if target.rc:
             target.state()
         result = {"state": "ADMITTED", "campaign": CAMPAIGN}

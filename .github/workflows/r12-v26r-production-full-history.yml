@@ -6,7 +6,7 @@ on:
       mode:
         description: Existing campaign operation
         type: choice
-        options: [resume, continue, recovery, rc-qualification]
+        options: [resume, continue, recovery, rc-qualification, publish-release]
         default: resume
       release_file:
         description: Legacy input for older refs. Leave blank on RE.
@@ -59,6 +59,47 @@ jobs:
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
         run: python3 -m scripts.r11_backer.re_qualification
+
+  publish-release:
+    if: >-
+      github.repository == 'danny541690/C1-PAID-DOWNLOADER' &&
+      github.event_name == 'workflow_dispatch' && inputs.mode == 'publish-release' &&
+      github.ref_name == 'codex/r12-v26re-recovery-candidate' && inputs.release_file == ''
+    concurrency:
+      group: r12-1-bounded-preflight
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+      GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+      GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Read the private release binding
+        id: bind
+        run: python3 -m scripts.r11_backer.re_governance
+      - name: Verify the idle release boundary and publish the immutable tag
+        env:
+          R12R_RELEASE_MATCH: ${{ steps.bind.outputs.resolved_release == vars.R12R_ACTIVE_RELEASE_FILE_ID && vars.R12R_ACTIVE_RELEASE_FILE_ID != '' }}
+        run: |
+          [[ "$R12R_RELEASE_MATCH" == true ]]
+          release=$(<"$RUNNER_TEMP/r12-private-release")
+          export R12R_ACTIVE_RELEASE_FILE_ID="$release"
+          python3 -m scripts.r11_backer.production_download publish-release --release-file "$release"
+          endpoint="repos/$GITHUB_REPOSITORY/git/ref/${R12R_DEPLOY_REF#refs/}"
+          if ! existing=$(gh api "$endpoint" --jq '.object.sha' 2>/dev/null); then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="$R12R_DEPLOY_REF" -f sha="$GITHUB_SHA" >/dev/null
+            existing=$(gh api "$endpoint" --jq '.object.sha')
+          fi
+          [[ "$existing" == "$GITHUB_SHA" ]]
 
   watchdog:
     if: >-

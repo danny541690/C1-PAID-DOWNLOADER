@@ -108,9 +108,14 @@ def verify_deployment(sealed, file_id, active_id, phase):
             rd["series"] = rd_governance.series_approval(sealed, github, folder, rd, p2)
         if tag == re_governance.TAG:
             re = re_governance.approval(sealed, github, folder, rd["series"], checkout)
-    dep = github.json(f"/git/ref/{tag.removeprefix('refs/')}")
-    require(dep["object"] == {"sha": checkout, "type": "commit", "url": dep["object"]["url"]}, "RC_PRODUCTION_TAG_CHANGED")
-    if phase == "admission":
+    if phase == "publish-release":
+        require(tag == re_governance.TAG and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and
+                os.environ.get("GITHUB_REF") == f"refs/heads/{re_governance.BRANCH}" and
+                os.environ.get("GITHUB_SHA") == checkout, "RE_TAG_PUBLICATION_REF")
+    else:
+        dep = github.json(f"/git/ref/{tag.removeprefix('refs/')}")
+        require(dep["object"] == {"sha": checkout, "type": "commit", "url": dep["object"]["url"]}, "RC_PRODUCTION_TAG_CHANGED")
+    if phase in {"admission", "publish-release"}:
         rb_governance.runtime_isolation(sealed, WORKFLOW)
         registered = github.json(f"/contents/.github/workflows/{WORKFLOW}")
         local = subprocess.check_output(["git", "rev-parse", f"HEAD:.github/workflows/{WORKFLOW}"], text=True, timeout=10).strip()
