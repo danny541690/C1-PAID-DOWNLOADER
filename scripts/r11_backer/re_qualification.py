@@ -117,6 +117,11 @@ def qualify():
     result = unittest.TextTestRunner(resultclass=RecordedResults).run(suite)
     require(result.wasSuccessful() and set(TESTS.values()) <= result.passed and set(TESTS) == gov.GATES,
             "RE_REGRESSION_GATE_FAILURE")
+    with recovery_policy():
+        publish_qualification(result)
+
+
+def publish_qualification(result):
     access = token()
     sealed = Sealed(access)
     root, _ = gov.spec_folder(sealed)
@@ -135,5 +140,4 @@ def qualify():
 
 
 if __name__ == "__main__":
-    with recovery_policy():
-        qualify()
+    qualify()
