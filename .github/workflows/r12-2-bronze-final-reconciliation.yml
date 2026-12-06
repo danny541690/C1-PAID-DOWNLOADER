@@ -26,6 +26,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Validate the reconciliation contract
+        run: python3 -m unittest discover -s tests -p test_r122_reconciliation.py -v
       - name: Check and replay the immutable production receipts and all historical batches
         run: |
           python3 -m scripts.r11_backer.r122_intake --out "${RUNNER_TEMP}/r122-evidence"
@@ -42,6 +44,15 @@ jobs:
           if body["state"] != "HISTORICAL_LEDGERS_RECONCILED":
               raise SystemExit(1)
           PY
+      - name: Reconcile original checksums, TXO coverage, empty responses and quality events
+        run: |
+          python3 -m scripts.r11_backer.r122_verify --historical-run "$GITHUB_RUN_ID" \
+            --historical-attempt "$GITHUB_RUN_ATTEMPT" \
+            --source "${RUNNER_TEMP}/r122-evidence" --output "${RUNNER_TEMP}/r122-verification" \
+            --official-sha256 5fef3cd46b17fd85256a60ba4ad0ba18f763c0c9f974bb78dc7d10688e026ece
+      - name: Archive classified ledgers and confirmed gaps to private Drive
+        run: |
+          python3 -m scripts.r11_backer.r122_drive_archive --phase verification --source "${RUNNER_TEMP}/r122-verification"
 
   H-shared-context:
     runs-on: ubuntu-latest

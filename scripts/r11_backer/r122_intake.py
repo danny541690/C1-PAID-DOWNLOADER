@@ -121,7 +121,7 @@ def frozen_inputs(drive, work):
     plan = drive.child(work, PLAN_NAME)["id"]
     require(digest(drive.raw(plan)) == PLAN_SHA and lock["task_id"] == TASK, "R12_2_PLAN_BINDING")
     sources = {}
-    for key in ("r122-index", "r122-generator-inputs", "r122-generator-shards", "r122-boundary",
+    for key in ("r122-baseline-master", "r122-index", "r122-generator-inputs", "r122-generator-shards", "r122-boundary",
                 "r122-b09-baseline", "r122-rd-roster", "r122-options-proof", "r122-final-report"):
         ref = lock["files"][key]
         sources[key] = drive.checked(ref["id"], ref["sha256"])
@@ -202,7 +202,10 @@ def select_reports(drive, ordinal, ref):
             continue
         entries = artifacts[name]
         value = drive.checked(entries["file_id"], entries["sha256"])
-        require(value.get("batch", ordinal) == ordinal and value.get("manifest_sha256", anchor["sha256"]) == anchor["sha256"],
+        checkpoint = value.get("batch_journal_sha256", value.get("batch_checkpoint_sha256", b10["batch_journal_sha256"]))
+        require(value.get("batch", ordinal) == ordinal and
+                value.get("manifest_sha256", items["index_sha256"]) == items["index_sha256"] and
+                checkpoint == b10["batch_journal_sha256"],
                 "R12_2_BATCH_ARTIFACT_LINK")
         proofs[name] = entries
         documents[name] = value
@@ -312,6 +315,8 @@ def run_intake(drive, lock, sources, out):
             evidence.append({"ordinal": ordinal, "master": {k: v for k, v in result["anchor"].items() if k != "anchor"},
                              "source": result["files"], "states": b10["states"],
                              "queue": b10["queue"], "row_requests": len(download["requests"])})
+            if metrics["batches"] % 32 == 0:
+                print(f"Replayed {metrics['batches']} finalized batches", flush=True)
     expected = {
         "batches": baseline["batches_committed"], "receipts": baseline["totals"][VERIFIED],
         "source_ledger_events": baseline["source_requests"], "b09_source": baseline["b09_requests"],
