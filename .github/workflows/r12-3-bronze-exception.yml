@@ -1,0 +1,51 @@
+name: R12.3 Bronze Exception Closure
+on:
+  push:
+    branches: [codex/r12-3-bronze-exception]
+    paths:
+      - '.github/workflows/r12-3-bronze-exception.yml'
+      - 'scripts/r11_backer/r123_*.py'
+      - 'tests/test_r123_*.py'
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: r12-1-bounded-preflight
+  cancel-in-progress: false
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  D-bronze-reconcile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Run Bronze contract and recovery tests
+        run: python3 -m unittest discover -s tests -p 'test_r12*.py' -v
+      - name: Verify, recover and reconcile the authorized Bronze exceptions
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          FINMIND_BACKER_TOKEN: ${{ secrets.FINMIND_BACKER_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -m scripts.r11_backer.r123_runtime --output "$RUNNER_TEMP/r123-result.json"
+
+  H-shared-context:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Record the task and commit in the private shared context
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+        run: python3 -m scripts.r11_backer.r123_runtime --handover
