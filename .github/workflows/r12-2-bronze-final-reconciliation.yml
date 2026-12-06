@@ -1,0 +1,58 @@
+name: R12.2 Bronze Final Reconciliation
+on:
+  push:
+    branches: [codex/r12-2-bronze-verify]
+    paths:
+      - '.github/workflows/r12-2-bronze-final-reconciliation.yml'
+      - 'scripts/r11_backer/r122_*.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: r12-2-bronze-final-reconciliation
+  cancel-in-progress: false
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  D-reconcile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    env:
+      GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+      GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+      GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check and replay the immutable production receipts and all historical batches
+        run: |
+          python3 -m scripts.r11_backer.r122_intake --out "${RUNNER_TEMP}/r122-evidence"
+      - name: Archive and read back reconciliation evidence from private Drive
+        run: |
+          python3 -m scripts.r11_backer.r122_drive_archive --source "${RUNNER_TEMP}/r122-evidence"
+      - name: Check source control totals
+        run: |
+          python3 - "${RUNNER_TEMP}/r122-evidence/HISTORICAL_INTAKE_REPORT.json" <<'PY'
+          import json, sys
+          from pathlib import Path
+          body = json.loads(Path(sys.argv[1]).read_bytes())
+          print(json.dumps({"state": body["state"], "actual": body["actual_readback"]}))
+          if body["state"] != "HISTORICAL_LEDGERS_RECONCILED":
+              raise SystemExit(1)
+          PY
+
+  H-shared-context:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+      GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+      GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Record a private shared-context event
+        run: python3 -m scripts.r11_backer.r122_drive_archive
