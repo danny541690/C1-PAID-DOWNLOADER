@@ -6,8 +6,14 @@ on:
       - '.github/workflows/r12-2-bronze-final-reconciliation.yml'
       - 'scripts/r11_backer/r122_*.py'
   workflow_dispatch:
+    inputs:
+      phase:
+        type: choice
+        options: [verify, repair]
+        default: verify
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: r12-2-bronze-final-reconciliation
   cancel-in-progress: false
@@ -16,6 +22,7 @@ env:
 
 jobs:
   D-reconcile:
+    if: inputs.phase != 'repair' && !endsWith(github.event.head_commit.message, '[repair]')
     runs-on: ubuntu-latest
     timeout-minutes: 55
     env:
@@ -54,6 +61,39 @@ jobs:
         run: |
           python3 -m scripts.r11_backer.r122_drive_archive --phase verification --source "${RUNNER_TEMP}/r122-verification"
 
+  D-repair:
+    if: inputs.phase == 'repair' || endsWith(github.event.head_commit.message, '[repair]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    env:
+      GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+      GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+      GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate the repair contract and production pipeline
+        run: python3 -m unittest discover -s tests -p 'test_r12*.py'
+      - name: Recover only the private commit-bound TXO delta through B00, B09 and B10
+        env:
+          FINMIND_BACKER_TOKEN: ${{ secrets.FINMIND_BACKER_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -m scripts.r11_backer.r122_repair --output "${RUNNER_TEMP}/r122-repair"
+      - name: Archive and read back repair results from private Drive
+        run: python3 -m scripts.r11_backer.r122_drive_archive --phase repair --source "${RUNNER_TEMP}/r122-repair"
+      - name: Check terminal or resume state
+        run: |
+          python3 - "${RUNNER_TEMP}/r122-repair/R12_2_TXO_REPAIR_REPORT.json" <<'PY'
+          import json, sys
+          from pathlib import Path
+          body = json.loads(Path(sys.argv[1]).read_bytes())
+          print(body["status"])
+          if body["status"] not in {"TXO_REPAIRED_B10_VERIFIED", "COMPLETE_WITH_DOWNLOAD_GAPS"}:
+              raise SystemExit(1)
+          PY
+
   H-shared-context:
     runs-on: ubuntu-latest
     timeout-minutes: 8
@@ -67,3 +107,24 @@ jobs:
           persist-credentials: false
       - name: Record a private shared-context event
         run: python3 -m scripts.r11_backer.r122_drive_archive
+
+  D-empty-exceptions:
+    if: inputs.phase == 'repair' || endsWith(github.event.head_commit.message, '[repair]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+      GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+      GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Recheck only the empty-original Drive readback exceptions
+        run: |
+          python3 -m scripts.r11_backer.r122_empty_recovery --audit-run 47672010366 \
+            --official-sha 5fef3cd46b17fd85256a60ba4ad0ba18f763c0c9f974bb78dc7d10688e026ece \
+            --output "${RUNNER_TEMP}/r122-empty-recovery"
+      - name: Archive the merged empty classification and original-access exceptions
+        run: |
+          python3 -m scripts.r11_backer.r122_drive_archive --phase empty_recheck --source "${RUNNER_TEMP}/r122-empty-recovery"

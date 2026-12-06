@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from scripts.r11_backer import r122_intake, r122_verify
+from scripts.r11_backer import r122_intake, r122_repair, r122_verify
 
 
 class ReconciliationTests(unittest.TestCase):
@@ -53,6 +53,20 @@ class ReconciliationTests(unittest.TestCase):
         self.assertEqual(r122_verify.object_status(page, folder, {folder: {"p": m}}), "CURRENT_SHA_UNAVAILABLE_PRIOR_V06")
         m["sha256Checksum"] = "wrong"
         self.assertEqual(r122_verify.object_status(page, folder, {folder: {"p": m}}), "CURRENT_DRIVE_SHA_MISMATCH")
+
+    def test_verified_gzip_only_resolves_dates_with_observed_txo_rows(self):
+        target = "p"
+        expected = r122_repair.EXPECTED_SOURCE
+        scope = {"days": [{"date": day, "parent_request_id": target, "state": expected} for day in ("2026-01-02", "2026-01-05")]}
+        item = {"request_id": "child", "approved_txo_dates": ["2026-01-02", "2026-01-05"], "parameters": {},
+                "rd_repair_parent": {"request_id": target}}
+        receipt = {"request_id": "child", "receipt_id": "receipt", "file_id": "file"}
+        observed_rows = [{"option_id": "TXO", "date": "2026-01-02"}, {"option_id": "OTHER", "date": "2026-01-05"}]
+        with patch.object(r122_repair, "read_capture", return_value=observed_rows):
+            recovered, missing, details = r122_repair.audit_repaired_days(None, {"items": [item]}, {"receipts": {"child": receipt}}, scope)
+        self.assertEqual(recovered, [{"parent_request_id": target, "date": "2026-01-02"}])
+        self.assertEqual(missing, [{"parent_request_id": target, "date": "2026-01-05"}])
+        self.assertEqual(details["receipt"]["dates"], {"2026-01-02": 1})
 
 
 if __name__ == "__main__":
