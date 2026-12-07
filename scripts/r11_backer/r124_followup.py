@@ -9,13 +9,14 @@ import os
 from pathlib import Path
 from zipfile import ZipFile
 
-from . import r123_runtime, r124_adjudicate as audit, r124_workflow as core
+from . import autonomous_quota, r123_runtime, r124_adjudicate as audit, r124_workflow as core
 from .drive_pilot import token
 from .drive_retry import recovery_policy
 from .integration_pilot import digest, encode
 from .live_bronze_admission import advance
 from .r122_drive_archive import private_dir
 from .r122_intake import Drive, require, roots, taipei_time
+from .r123_scope import WEIGHTS
 
 
 def validated_day(text):
@@ -90,7 +91,7 @@ def execute(drive,workspace,output):
     release_id=drive.child(workspace,f"R12_4_P1_CONTINUATION_{revision}.json")["id"]
     raw=drive.raw(release_id); extension=json.loads(raw)
     require(extension["task_id"]==core.TASK and extension["deploy_commit"]==revision and
-            extension["mode"]=="NO_HTTP_PUBLISHER_AND_ARCHIVE_CLOSEOUT" and extension["authorized_by"]=="USER_EXPLICIT_R12_4_P1",
+            extension["mode"]=="PUBLISHER_CLOSEOUT_AND_ONE_EVIDENCED_WEIGHT_DAY" and extension["authorized_by"]=="USER_EXPLICIT_R12_4_P1",
             "R124_EXTENSION_RELEASE")
     approval,sha,original_release,baseline,_=core.seal(drive,workspace,extension["original_deploy_commit"])
     require(sha==extension["original_release_sha256"] and approval["spec_sha256"]==extension["spec_sha256"],"R124_EXTENSION_OLD_AUTHORITY")
@@ -100,6 +101,7 @@ def execute(drive,workspace,output):
             before["quota"]["lease_released"],"R124_EXTENSION_MUST_USE_CLOSED_BATCH_BOUNDARY")
     cases=r123_runtime.checked(drive,inputs["prior_cases"])
     registry=r123_runtime.checked(drive,inputs["prior_b11"])
+    previous_requests=r123_runtime.checked(drive,inputs["prior_downloads"])
     wide=r123_runtime.checked(drive,inputs["wide_witnesses"])
     old_archive=approval["inputs"]["source_archive"]
     body=drive.raw(old_archive["id"],old_archive["size"])
@@ -110,6 +112,10 @@ def execute(drive,workspace,output):
     require(not crude or digest(oil)==crude["sha256"],"R124_EXTENSION_OIL_SHA")
     with ZipFile(BytesIO(body)) as archive:
         rows=reconcile(cases,source_index,archive,wide,oil)
+        quality=source_index["sources"]["finmind_quality_weight"]
+        witness=archive.read(quality["member"])
+        require(digest(witness)==quality["sha256"] and b"2026-04-27" in witness and b"TaiwanStockMarketValueWeight" in witness,
+                "R124_PUBLIC_WEIGHT_DATE")
     stats=audit.lane_stats(rows)
     for lane,counts in stats.items():
         counts.update({k:before["lane_stats"][lane][k] for k in ("new_b10","reused","b11_scoped")})
@@ -125,29 +131,86 @@ def execute(drive,workspace,output):
     current=journal.head()
     old=before["master"]
     require(current["state"]["release_sha256"]==sha and current["state"]["closeout"]["run_id"]==before["run_id"],"R124_EXTENSION_MASTER_LINEAGE")
-    require(current["sequence"]==old["sequence"] and digest(encode(current))==old["sha256"] or
-            current["sequence"]==old["sequence"]+1 and current["previous"]==old["sha256"] and
-            current["state"].get("publisher_closeout",{}).get("approval_sha256")==digest(raw),"R124_EXTENSION_MASTER_HEAD")
+    require(digest(encode(journal.version(old["sequence"])))==old["sha256"] and current["sequence"]<=old["sequence"]+2,
+            "R124_EXTENSION_MASTER_HEAD")
     run,attempt=int(os.environ["GITHUB_RUN_ID"]),int(os.environ["GITHUB_RUN_ATTEMPT"])
     dest=private_dir(drive,private_dir(drive,workspace,"RUN_EVIDENCE"),f"{run}_{attempt}")
+    stage=None
+    new=[]
+    if extension.get("authorized_weight_probe"):
+        stamp=extension["authorized_weight_probe"]
+        require(stamp=="2026-04-27" and any(x["dataset"]==WEIGHTS and x["start"]=="2025-10-31" and x["outcome"]=="PROBE_CONFIRMED"
+                                      for x in previous_requests),"R124_WEIGHT_FOLLOWUP_DEPENDS_ON_POSITIVE_CONTROL")
+        core.r123_runtime.check_provider_isolation(run,broker_workflow=core.WORKFLOW,entry_module="r124_followup")
+        parent,_=roots(drive)
+        r123=drive.child(parent,"R12_3",folder=True)["id"]
+        r123_index=drive.child(drive.child(r123,"CONTROL",folder=True)["id"],"VERIFIED_REQUEST_INDEX",folder=True)["id"]
+        runtime=core.Recovery(drive,workspace,approval,sha,original_release,baseline,extra_indexes=(r123_index,))
+        shard=r123_runtime.checked(drive,approval["inputs"]["shards"])
+        registry_by_name={row["dataset"]:row for row in shard["rows"]}
+        candidates=[row for row in rows if row.get("dataset")==WEIGHTS and row.get("processing_lane")=="E08"]
+        require(len(candidates)==1,"R124_WEIGHT_ORIGINAL_CASE")
+        window={"dataset":WEIGHTS,"symbol":None,"start":stamp,"end":stamp,"mode":"MARKET_DAY","phase":"repair","lane":"E08",
+                "source_key":"finmind_quality_weight","expected_keys":[[stamp,""]],"case_ids":[candidates[0]["case_id"]]}
+        stage=runtime.on_batch("WEIGHT_CONFIRMED_DAY_99",[core.compiled_window(window,registry_by_name,approval["inputs"]["sources"])])
+        new=stage.get("observations",[])
+        current=journal.head()
+    latest_requests=previous_requests+new
+    weight={"documented_query_modes":["SERIES_RANGE_WITH_ENTITY","MARKET_DAY_WITH_EXACT_DATE"],
+            "archive_original_observed_days":["2024-10-30","2025-10-31"],
+            "quality_witness_day_within_sealed_scope":"2026-04-27","quality_days_outside_sealed_scope":["2026-11-30","2026-12-02"],
+            "new_native_observed_days":sorted({day for x in latest_requests if x["dataset"]==WEIGHTS and x.get("bounds_verified_for_coverage")
+                                               for day in x.get("new_actual_days",[]) if day not in {"2024-10-30","2025-10-31"}}),
+            "november_case_status":"PUBLICATION_DENOMINATOR_REQUIRES_HISTORICAL_PUBLISHER_WITNESS",
+            "historical_native_denominator":None,"qualification_receipt_overlap_does_not_add_native_coverage":True,
+            "historical_known_absent_from_original_ranges":["2026-04-27"],"qualification_and_capture_evidence":[
+                {k:v for k,v in obs.items() if k in ("start","end","outcome","file_id","receipt_id","row_count","truth_keys")}
+                for obs in latest_requests if obs["dataset"]==WEIGHTS]}
+    if new:
+        weight_row=next(row for row in rows if row.get("dataset")==WEIGHTS and row.get("processing_lane")=="E08")
+        weight_row["r124_weight_mode_reconstruction"]=weight
+    spent=(stage or {}).get("actual_http",0)
+    added=(stage or {}).get("bronze_receipts",0)
+    reused=(stage or {}).get("reused_receipts",0)
+    stats["E08"]["new_b10"]+=added
+    stats["E08"]["reused"]+=reused
+    for row in registry:
+        if row["dataset"]==WEIGHTS:
+            row["prior_archive"]["new_verified_receipts"]+=added
+            row["historical_weight_contract_review"]=weight
     final_count=sum(row["case_closed"] for row in rows)
     result=before | {"run_id":run,"attempt":attempt,"commit":revision,"recorded_taipei":taipei_time(),"evidence_folder":dest,
                      "new_closed":final_count-181,"all_closed":final_count,"remaining":len(rows)-final_count,
                      "lane_stats":stats,"initial_execution":{k:before[k] for k in ("run_id","attempt","commit","master","evidence_folder")},
-                     "publisher_closeout":{"new_closed":final_count-before["all_closed"],"http_requests":0,
+                     "operational_wait":(stage or {}).get("wait"),"actual_http":before["actual_http"]+spent,
+                     "new_b10":before["new_b10"]+added,"reused":before["reused"]+reused,
+                     "uncertain_http":before["uncertain_http"]+(stage or {}).get("uncertain_attempts",0),
+                     "stages":before["stages"]+([{k:v for k,v in stage.items() if k!="observations"}] if stage else []),
+                     "publisher_closeout":{"new_closed":final_count-before["all_closed"],"http_requests":spent,
                                            "wide_native_long_samples":inputs["wide_witnesses"],"oil_publisher_original":crude,
                                            "approval_sha256":digest(raw),"prior_final_report_ref":inputs["prior_report"]}}
+    if stage:
+        head,account,_=autonomous_quota.open_book(runtime.account,parallel=True)
+        result["quota"]={"sequence":head["sequence"],"lease_released":account["lease"] is None,"limit":account["limit"]}
     files=dict(before["certification_files"])
     files["R124_602_CASE_DISPOSITIONS.json"]=core.write_verified(drive,dest,"R124_602_CASE_DISPOSITIONS.json",rows)
     files["R124_B11_DATASET_CERTIFICATION.json"]=core.write_verified(drive,dest,"R124_B11_DATASET_CERTIFICATION.json",registry)
+    files["R124_INCREMENTAL_DOWNLOAD_AND_REUSE.json"]=core.write_verified(drive,dest,"R124_INCREMENTAL_DOWNLOAD_AND_REUSE.json",latest_requests)
+    files["R124_WEIGHT_CONTRACT_AND_DATES.json"]=core.write_verified(drive,dest,"R124_WEIGHT_CONTRACT_AND_DATES.json",weight)
     files["R124_EVIDENCE_CONTINUATION_CHECKPOINT.json"]=core.write_verified(drive,dest,"R124_EVIDENCE_CONTINUATION_CHECKPOINT.json",
         {"task_id":core.TASK,"run_id":run,"attempt":attempt,"case_register":files["R124_602_CASE_DISPOSITIONS.json"],
-         "lane_stats":stats,"quota_requests":0,"prior_master":old,"release_sha256":digest(raw)})
+         "lane_stats":stats,"quota_requests":spent,"prior_master":old,"release_sha256":digest(raw)})
+    prior_lanes=files["R124_LANE_CHECKPOINTS.json"]
+    lanes_record=drive.checked(prior_lanes["id"],prior_lanes["sha256"])
+    for lane,body in lanes_record.items():
+        body["final"]=stats[lane]
+        body["continued_at"]=files["R124_EVIDENCE_CONTINUATION_CHECKPOINT.json"]
+    files["R124_LANE_CHECKPOINTS.json"]=core.write_verified(drive,dest,"R124_LANE_CHECKPOINTS.json",lanes_record)
     previous_gap=r123_runtime.checked(drive,inputs["prior_gap_index"])
     previous_gap["unresolved_case_ids"]=[row["case_id"] for row in rows if not row["case_closed"]]
     files["R124_SOURCE_GAP_INDEX.json"]=core.write_verified(drive,dest,"R124_SOURCE_GAP_INDEX.json",previous_gap)
     result["certification_files"]=files
-    if not current["state"].get("publisher_closeout"):
+    if not result["operational_wait"] and not current["state"].get("publisher_closeout"):
         current=advance(journal,current,publisher_closeout={"approval_sha256":digest(raw),"run_id":run,"attempt":attempt,
             "remaining":result["remaining"],"new_closed":result["publisher_closeout"]["new_closed"],
             "checkpoint":files["R124_EVIDENCE_CONTINUATION_CHECKPOINT.json"]})
