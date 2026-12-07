@@ -1,6 +1,8 @@
 import unittest
+import json
 
 from scripts.r11_backer import r123_requests as requests, r123_runtime as runtime, r123_scope as scope
+from scripts.r11_backer import r123_supplemental as supplemental
 
 
 class BronzeExceptionTests(unittest.TestCase):
@@ -56,3 +58,22 @@ class BronzeExceptionTests(unittest.TestCase):
         progress = runtime.batch_progress("QUALIFICATION_0", "drive", record)
         self.assertEqual((progress["actual_http"], progress["uncertain_attempts"], progress["journal_events"]), (1, 1, 3))
         self.assertEqual(progress["states"], {"READY": 1})
+
+    def test_official_fee_dash_is_distinct_from_volume_with_missing_rate(self):
+        raw = {"stat": "OK", "fields": ["券差日期", "證券代號"], "data": [
+            ["104/07/24", "-", "-", "-", "-"], ["104/07/27", "0061 ", "元大寶滬深 ", "7,000", "-"]]}
+        days = supplemental.monthly_fee_table(json.dumps(raw).encode(), "2015-07")
+        self.assertEqual(days["2015-07-24"], [["-", "-", "-", "-"]])
+        self.assertEqual(days["2015-07-27"], [["0061", "元大寶滬深", "7,000", "-"]])
+        raw["hasMore"] = True
+        with self.assertRaisesRegex(ValueError, "R123_BFIF8U_COMPLETE_TABLE"):
+            supplemental.monthly_fee_table(json.dumps(raw).encode(), "2015-07")
+
+    def test_principal_settlement_evidence_does_not_close_broader_request(self):
+        row = {"dataset":scope.OPTIONS, "r123_state":"SETTLEMENT_QUERY_SCOPE_CORRECTION_REQUIRED",
+               "query":{"start_date":"2026-01-01","end_date":"2026-01-31"},"case_closed":False}
+        accepted = {scope.OPTIONS: {"unresolved_official_keys": [], "scope_product":"TXO"}}
+        proof = {"settlement": {scope.OPTIONS: {"keys":[["2026-01-21","202601"]]}}}
+        supplemental.settlement_cases([row], accepted, proof)
+        self.assertEqual(row["r123_state"],"SETTLEMENT_PRIMARY_VERIFIED_BROADER_PRODUCT_PENDING")
+        self.assertFalse(row["case_closed"])

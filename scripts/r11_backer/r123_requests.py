@@ -9,6 +9,7 @@ from .r123_scope import FUTURES, INTEREST, LENDING, OPTIONS, SETTLEMENT, WEIGHTS
 from .v2_registry import NativeContract
 
 PRIMARY = {FUTURES: "futures_id", OPTIONS: "option_id"}
+BORROWING_FEE = "TaiwanStockDayTradingBorrowingFeeRate"
 MAX_REQUESTS = 180
 
 
@@ -16,6 +17,8 @@ def keyset(raw_rows, dataset, item):
     if dataset in SETTLEMENT:
         return {(r["date"], str(r["contract_month"]).strip().upper()) for r in raw_rows
                 if isinstance(r, dict) and r.get(PRIMARY[dataset]) == item and r.get("date") and r.get("contract_month")}
+    if dataset == BORROWING_FEE:
+        return {(r["date"],r["stock_id"]) for r in raw_rows if isinstance(r, dict) and r.get("date") and r.get("stock_id")}
     return {(r["date"], "") for r in raw_rows if isinstance(r, dict) and r.get("date")}
 
 
@@ -106,7 +109,7 @@ def candidates(public, classified):
 def compile_item(row, shard, evidence_file):
     dataset,symbol,mode=row["dataset"],row["symbol"],row["mode"]
     original,=shard["normal"]
-    require(dataset==shard["dataset"] and dataset==original["dataset"] and dataset in {*SETTLEMENT,INTEREST,LENDING,WEIGHTS},
+    require(dataset==shard["dataset"] and dataset==original["dataset"] and dataset in {*SETTLEMENT,INTEREST,LENDING,WEIGHTS,BORROWING_FEE},
             "R123_UNAPPROVED_REPAIR_DATASET")
     params={"dataset":dataset,"start_date":row["start"],"end_date":row["end"]}
     first,last=dates(row["start"],row["end"])
@@ -128,6 +131,9 @@ def compile_item(row, shard, evidence_file):
         active=replace(active,key_policy="native_unique",key_fields=("date",active.identity_field,"contract_month"))
     if dataset==LENDING:
         require(mode=="MARKET_DAY" and first==last and symbol is None, "R123_LENDING_CONTRACT")
+    if dataset==BORROWING_FEE:
+        require(mode=="MARKET_DAY" and first==last and symbol is None and row["phase"]=="probe" and
+                len(row["expected_keys"])==1 and row["expected_keys"][0][0]==str(first), "R123_BORROWING_FEE_BOUNDED_PROBE")
     if dataset==WEIGHTS:
         probe=row["phase"]=="probe" and mode=="SERIES_RANGE" and symbol=="2330" and (last-first).days<=31
         support=row["phase"]=="repair" and mode=="MARKET_DAY" and symbol is None and first==last and bool(row.get("probe_receipt"))

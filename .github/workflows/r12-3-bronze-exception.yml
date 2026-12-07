@@ -28,6 +28,7 @@ jobs:
       - name: Run Bronze contract and recovery tests
         run: python3 -m unittest discover -s tests -p 'test_r12*.py' -v
       - name: Verify, recover and reconcile the authorized Bronze exceptions
+        if: ${{ !endsWith(github.event.head_commit.message, '[supplemental]') }}
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
@@ -35,6 +36,15 @@ jobs:
           FINMIND_BACKER_TOKEN: ${{ secrets.FINMIND_BACKER_TOKEN }}
           GH_TOKEN: ${{ github.token }}
         run: python3 -m scripts.r11_backer.r123_runtime --output "$RUNNER_TEMP/r123-result.json"
+      - name: Close individually evidenced public-source exceptions from the verified prior checkpoint
+        if: endsWith(github.event.head_commit.message, '[supplemental]')
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          FINMIND_BACKER_TOKEN: ${{ secrets.FINMIND_BACKER_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -m scripts.r11_backer.r123_supplemental --output "$RUNNER_TEMP/r123-supplemental.json"
 
   H-shared-context:
     runs-on: ubuntu-latest
