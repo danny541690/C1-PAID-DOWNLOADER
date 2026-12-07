@@ -129,7 +129,8 @@ def execute(drive,workspace,output):
     release_id=drive.child(workspace,f"R12_4_P1_CONTINUATION_{revision}.json")["id"]
     raw=drive.raw(release_id); extension=json.loads(raw)
     require(extension["task_id"]==core.TASK and extension["deploy_commit"]==revision and
-            extension["mode"]=="PUBLISHER_CLOSEOUT_AND_ONE_EVIDENCED_WEIGHT_DAY" and extension["authorized_by"]=="USER_EXPLICIT_R12_4_P1",
+            extension["mode"]=="PUBLISHER_CLOSEOUT_AND_ONE_EVIDENCED_WEIGHT_DAY" and extension["authorized_by"]=="USER_EXPLICIT_R12_4_P1" and
+            extension["maximum_additional_distinct_queries"]==1,
             "R124_EXTENSION_RELEASE")
     approval,sha,original_release,baseline,_=core.seal(drive,workspace,extension["original_deploy_commit"])
     require(sha==extension["original_release_sha256"] and approval["spec_sha256"]==extension["spec_sha256"],"R124_EXTENSION_OLD_AUTHORITY")
@@ -226,6 +227,10 @@ def execute(drive,workspace,output):
                      "uncertain_http":before["uncertain_http"]+(stage or {}).get("uncertain_attempts",0),
                      "stages":before["stages"]+([{k:v for k,v in stage.items() if k!="observations"}] if stage else []),
                      "publisher_closeout":{"new_closed":final_count-before["all_closed"],"http_requests":spent,
+                                           "new_closed_by_lane":{lane:stats[lane]["closed"]-before["lane_stats"][lane]["closed"]
+                                                                 for lane in audit.LANES},
+                                           "authorized_weight_day":extension.get("authorized_weight_probe"),
+                                           "new_native_weight_days":weight["new_native_observed_days"],
                                            "wide_native_long_samples":inputs["wide_witnesses"],"oil_publisher_original":crude,
                                            "approval_sha256":digest(raw),"prior_final_report_ref":inputs["prior_report"]}}
     if stage:
