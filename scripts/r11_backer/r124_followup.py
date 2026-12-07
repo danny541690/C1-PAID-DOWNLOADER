@@ -7,6 +7,7 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
+import re
 from zipfile import ZipFile
 
 from . import autonomous_quota, r123_runtime, r124_adjudicate as audit, r124_workflow as core
@@ -56,8 +57,39 @@ def stock_empty_witness(row, scoped, archive, sources):
     return proof
 
 
+def recent_policy_witness(query, source):
+    """Use complete official calendars and the actual policy instrument for this window."""
+    if (query.get("start_date"), query.get("end_date")) != ("2026-10-08", "2026-11-28"):
+        return None
+    bank = query.get("data_id")
+    if bank == "RBNZ":
+        dates = re.findall(rb"<td>(\d{1,2} [A-Za-z]+ 2026)(?:&nbsp;)?</td>\s*<td[^>]*>([0-9.]+)(?:&nbsp;)?</td>",
+                           source("rbnz_policy_history"))
+        october = source("rbnz_oct2026")
+        if dates[:2] == [(b"28 October 2026", b"2.75"), (b"2 September 2026", b"2.75")] and (
+            b"to hold the OCR at 2.75 percent" in october and b"On Wednesday 28 October" in october
+        ):
+            return {"sources":["rbnz_policy_history","rbnz_oct2026"],"instrument":"OFFICIAL_CASH_RATE",
+                    "notes":"紐西蘭央行決議序列與會議原文確認 10/28 維持 OCR 2.75%，該窗無利率變動。"}
+    if bank == "RBI":
+        archive = source("rbi_decisions")
+        resolutions = re.findall(rb"Resolution of the Monetary Policy Committee \(MPC\) ([^<\r\n]{4,95})", archive)
+        if resolutions[:2] == [b"December 2 to 4, 2026", b"October 5 to 7, 2026"] and all(text in archive for text in (
+            b"October 5, 6 and 7, 2026", b"December 2, 3 and 4, 2026",
+            b"Minutes of the Monetary Policy Committee Meeting, October 5 to 7, 2026"
+        )):
+            return {"sources":["rbi_decisions"],"instrument":"POLICY_REPO_RATE",
+                    "notes":"印度央行發布索引與原定日程均顯示，10/21 為前次會議摘要，下次決策在 12/2 至 12/4。"}
+    return None
+
+
 def reconcile(cases,evidence,archive,wide,oil):
     sources=evidence["sources"]
+    def audited_source(key):
+        ref=sources[key]; raw=archive.read(ref["member"])
+        require(digest(raw)==ref["sha256"],"R124_SUPPLEMENTAL_PUBLISHER_SHA")
+        return raw
+
     share={x["case_id"]:x for x in wide["cases"]}
     require(len(share)==44 and len({x["file_id"] for x in share.values()})==12 and
             all(x["assembly"]=="NO_ROW_ON_THIS_SAMPLE_DAY" and x["full_period_coverage_verified"] is False
@@ -83,6 +115,12 @@ def reconcile(cases,evidence,archive,wide,oil):
             row.update(case_closed=True,r124_state="AUTHORIZED_OIL_NATIVE_IDS_VERIFIED",
                        r124_roster_evidence={"native_ids":["Brent","WTI"],"provider":"finmind_mcp","WTI":"eia_oil",
                                              "Brent":"SUPPLEMENTAL_EIA_BRENT_ORIGINAL","identity_only":True})
+        elif row.get("processing_lane")=="E02" and row.get("dataset")==audit.INTEREST:
+            query=row["query"]
+            if proof:=recent_policy_witness(query,audited_source):
+                row.update(case_closed=True,r124_state="LEGAL_EMPTY_SCOPE_VERIFIED")
+                row["r124_evidence"].append(proof|{"disposition":"LEGAL_EMPTY_SCOPE_VERIFIED",
+                                                  "entity":query["data_id"],"start":query["start_date"],"end":query["end_date"]})
     return cases
 
 

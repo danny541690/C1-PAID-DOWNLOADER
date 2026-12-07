@@ -64,3 +64,21 @@ class BronzeCertificationTests(unittest.TestCase):
         self.assertIsNone(witness([]))
         self.assertIsNone(witness([["84/01/05","0","0","--","--","--","12.5"]]))
         self.assertEqual(witness([["84/01/05","0","0","--","--","--","--"]])[0]["explicit_no_price_dates"],["1995-01-05"])
+
+    def test_policy_calendar_requires_adjacent_decisions_and_exact_effective_window(self):
+        query={"data_id":"RBNZ","start_date":"2026-10-08","end_date":"2026-11-28"}
+        history=(b'<td>28 October 2026</td><td style="x">2.75</td>'
+                 b'<td>2 September 2026&nbsp;</td>\n<td>2.75&nbsp;</td>')
+        sources={"rbnz_policy_history":history,
+                 "rbnz_oct2026":b"On Wednesday 28 October members voted to hold the OCR at 2.75 percent."}
+        self.assertEqual(followup.recent_policy_witness(query,sources.__getitem__)["instrument"],"OFFICIAL_CASH_RATE")
+        self.assertIsNone(followup.recent_policy_witness(query|{"end_date":"2026-12-31"},sources.__getitem__))
+        sources["rbnz_policy_history"]=history.replace(b"2.75&nbsp;",b"2.50&nbsp;")
+        self.assertIsNone(followup.recent_policy_witness(query,sources.__getitem__))
+        rbi=(b"Resolution of the Monetary Policy Committee (MPC) December 2 to 4, 2026<br>"
+             b"Resolution of the Monetary Policy Committee (MPC) October 5 to 7, 2026<br>"
+             b"October 5, 6 and 7, 2026<br>December 2, 3 and 4, 2026<br>"
+             b"Minutes of the Monetary Policy Committee Meeting, October 5 to 7, 2026")
+        self.assertEqual(followup.recent_policy_witness(query|{"data_id":"RBI"},lambda _:rbi)["instrument"],"POLICY_REPO_RATE")
+        missing=rbi.replace(b"December 2, 3 and 4, 2026",b"")
+        self.assertIsNone(followup.recent_policy_witness(query|{"data_id":"RBI"},lambda _:missing))
