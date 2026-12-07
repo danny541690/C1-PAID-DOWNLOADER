@@ -1,9 +1,12 @@
 import json
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from scripts.r11_backer import r124_adjudicate as audit, r124_coverage as coverage
 from scripts.r11_backer import r124_followup as followup
-from scripts.r11_backer.integration_pilot import digest
+from scripts.r11_backer import r124_workflow as workflow
+from scripts.r11_backer.integration_pilot import digest, encode
 
 
 class BronzeCertificationTests(unittest.TestCase):
@@ -82,3 +85,23 @@ class BronzeCertificationTests(unittest.TestCase):
         self.assertEqual(followup.recent_policy_witness(query|{"data_id":"RBI"},lambda _:rbi)["instrument"],"POLICY_REPO_RATE")
         missing=rbi.replace(b"December 2, 3 and 4, 2026",b"")
         self.assertIsNone(followup.recent_policy_witness(query|{"data_id":"RBI"},lambda _:missing))
+
+    def test_drive_certificate_preserves_canonical_bytes_for_native_tuples(self):
+        payload = {"missing":[("1995-01-04","5302")]}
+        expected = encode(payload)
+        drive = SimpleNamespace(access="test",raw=lambda _id:expected)
+        with patch.object(workflow,"write_json",return_value="file") as write:
+            result = workflow.write_verified(drive,"r124","coverage.json",payload)
+        write.assert_called_once_with("r124","coverage.json",{"missing":[["1995-01-04","5302"]]},"test")
+        self.assertEqual(result,{"id":"file","sha256":digest(expected)})
+
+    def test_archive_resume_rejects_pending_or_changed_batches(self):
+        finished={"state":{"tasks":{"native":{"status":"BRONZE_CAPTURE_VERIFIED"}}}}
+        master={"state":{"batches":{"name":{"checkpoint_sha256":digest(encode(finished))}}}}
+        workflow.require_archived_batch(master,"name",finished)
+        with self.assertRaisesRegex(ValueError,"R124_ARCHIVE_RECOVERY_CANNOT_DISPATCH"):
+            workflow.require_archived_batch(master,"not-in-master",finished)
+        pending={"state":{"tasks":{"native":{"status":"READY"}}}}
+        master["state"]["batches"]["name"]["checkpoint_sha256"]=digest(encode(pending))
+        with self.assertRaisesRegex(ValueError,"R124_ARCHIVE_RECOVERY_CANNOT_DISPATCH"):
+            workflow.require_archived_batch(master,"name",pending)

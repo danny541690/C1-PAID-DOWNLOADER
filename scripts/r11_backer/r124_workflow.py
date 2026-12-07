@@ -13,7 +13,7 @@ from pathlib import Path
 import re
 from zipfile import ZipFile
 
-from . import autonomous_quota, bulk_manifest, r123_requests, r123_runtime, r124_adjudicate as audit, r124_coverage as b11
+from . import autonomous_quota, bronze_ledgers, bulk_manifest, r123_requests, r123_runtime, r124_adjudicate as audit, r124_coverage as b11
 from .cross_run_ledger import DriveJournal
 from .drive_pilot import token
 from .drive_retry import recovery_policy, submit
@@ -230,13 +230,43 @@ def update_cases(rows, observations, evidence):
 
 
 def write_verified(drive, folder, name, payload):
-    fid=write_json(folder,name,payload,drive.access)
-    require(digest(drive.raw(fid))==digest(encode(payload)),"R124_ARTIFACT_SHA_READBACK")
-    return {"id":fid,"sha256":digest(encode(payload))}
+    wire = encode(payload)
+    fid = write_json(folder,name,json.loads(wire),drive.access)
+    checksum = digest(wire)
+    require(digest(drive.raw(fid))==checksum,"R124_ARTIFACT_SHA_READBACK")
+    return {"id":fid,"sha256":checksum}
+
+
+def archive_authorization(drive, workspace, commit):
+    ref = drive.child(workspace,f"R12_4_P1_ARCHIVE_RECOVERY_{commit}.json")
+    raw = drive.raw(ref["id"])
+    approval = json.loads(raw)
+    require(approval["task_id"] == TASK and approval["deploy_commit"] == commit and
+            approval["authorized_by"] == "USER_EXPLICIT_R12_4_P1" and approval["mode"] == "RESUME_B10_ARCHIVE_ONLY" and
+            approval["max_new_requests"] == 0,"R124_ARCHIVE_RECOVERY_AUTHORITY")
+    anchor = approval["master"]
+    snapshot = r123_runtime.checked(drive,anchor)
+    require(snapshot["state"]["task_id"] == TASK and snapshot["sequence"] == anchor["sequence"] and
+            snapshot["state"]["release_sha256"] == approval["original_release_sha256"] and
+            set(snapshot["state"]["batches"]) == set(approval["batches"]),"R124_ARCHIVE_RECOVERY_MASTER")
+    return approval, {"file_id":ref["id"],"sha256":digest(raw),"interrupted_execution":approval["interrupted_execution"],
+                      "master":anchor,"new_http_authorized":0}
+
+
+def require_archived_batch(master, name, checkpoint):
+    state = checkpoint["state"]
+    require(name in master["state"]["batches"] and
+            master["state"]["batches"][name]["checkpoint_sha256"] == digest(encode(checkpoint)) and
+            all(task["status"] in bronze_ledgers.TERMINAL for task in state["tasks"].values()),
+            "R124_ARCHIVE_RECOVERY_CANNOT_DISPATCH")
 
 
 def run(drive, workspace, args):
-    approval,sha,approval_id,baseline,prior=seal(drive,workspace)
+    replay, replay_proof = archive_authorization(drive,workspace,os.environ["GITHUB_SHA"]) if args.archive_recovery else (None,None)
+    approval,sha,approval_id,baseline,prior=seal(drive,workspace,replay["original_commit"] if replay else None)
+    if replay:
+        require(sha == replay["original_release_sha256"] and approval["spec_sha256"] == replay["spec_sha256"],
+                "R124_ARCHIVE_RECOVERY_RELEASE")
     refs=approval["inputs"]
     evidence=source_package(drive,approval)
     cases=r123_runtime.checked(drive,refs["cases"])
@@ -252,6 +282,12 @@ def run(drive, workspace, args):
     predecessor=drive.child(drive.child(prior_workspace,"CONTROL",folder=True)["id"],"VERIFIED_REQUEST_INDEX",folder=True)["id"]
     isolation=r123_runtime.check_provider_isolation(account_run,broker_workflow=WORKFLOW,entry_module="r124_workflow")
     runtime=Recovery(drive,workspace,approval,sha,approval_id,baseline,extra_indexes=(predecessor,))
+    if replay:
+        head=runtime.master.head()
+        require(head["sequence"] in (replay["master"]["sequence"],replay["master"]["sequence"]+1) and
+                digest(encode(runtime.master.version(replay["master"]["sequence"]))) == replay["master"]["sha256"] and
+                (head["sequence"] == replay["master"]["sequence"] or "closeout" in head["state"]),
+                "R124_ARCHIVE_RECOVERY_LATEST_MASTER")
     lane_root=private_dir(drive,evdir,"EVIDENCE_LANES")
     def close_one_lane(lane):
         selected=audit.do_lane(lane,grouped[lane],evidence)
@@ -278,21 +314,29 @@ def run(drive, workspace, args):
             unique={exact_query_key(w["parameters"]) for w in windows}
             require(len(windows)==len(unique) and not claimed & unique and len(claimed|unique)<=approval["maximum_requests"],"R124_PHYSICAL_DISPATCH_BOUND")
             claimed.update(unique)
-            stage=runtime.on_batch(f"{phase}_{len(stage_list)+1}",windows)
+            name=f"{phase}_{len(stage_list)+1}"
+            if replay:
+                require(name in replay["batches"],"R124_ARCHIVE_RECOVERY_BATCH_LIST")
+                batch_directory=drive.child(runtime.batch_dir,name,folder=True)["id"]
+                execution=drive.child(batch_directory,"EXECUTION",folder=True)["id"]
+                require_archived_batch(runtime.master.head(),name,DriveJournal(execution,drive.access).head())
+            stage=runtime.on_batch(name,windows)
             stage_list.append(stage)
             observation.extend(stage.get("observations",[]))
             if stage.get("wait"):
                 break
         if stage_list[-1].get("wait"):
             break
+    if replay:
+        require({stage["name"] for stage in stage_list} == set(replay["batches"]),"R124_ARCHIVE_RECOVERY_ALL_BATCHES")
     report=finish(drive,evdir,runtime,approval,sha,prior,results,evidence,shards,bounds,archive,prior_requests,
-                  prior_receipts,decisions,observation,stage_list,isolation)
+                  prior_receipts,decisions,observation,stage_list,isolation,replay_proof)
     args.output.write_bytes(encode(report))
     print(json.dumps({k:report[k] for k in ("state","new_closed","remaining","actual_http","new_b10","scoped_b11")}),flush=True)
 
 
 def finish(drive,evdir,runtime,approval,sha,prior,interim,evidence,shards,bounds,archive,prior_requests,
-           prior_receipts,cases,observations,stages,isolation):
+           prior_receipts,cases,observations,stages,isolation,replay_proof=None):
     rows=update_cases(cases,observations,evidence)
     by_lane=audit.lane_stats(rows)
     newer=[o for o in observations if o.get("receipt_id") and not o.get("reused_prior_receipt")]
@@ -339,6 +383,8 @@ def finish(drive,evdir,runtime,approval,sha,prior,interim,evidence,shards,bounds
               "stages":[{k:v for k,v in s.items() if k!="observations"} for s in stages],"certification_files":links,
               "quota":{"sequence":journal["sequence"],"lease_released":quota["lease"] is None,"limit":quota["limit"]},
               "isolation":isolation,"raw_readiness":"BRONZE_EVIDENCE_ONLY_SOURCE_GAPS_RETAINED"}
+    if replay_proof:
+        closeout["archive_recovery"]=replay_proof
     latest=runtime.master.head()
     if not blocked and not latest["state"].get("closeout"):
         latest=advance(runtime.master,latest,closeout={k:closeout[k] for k in ("state","run_id","attempt","actual_http","remaining","new_b10","scoped_b11")})
@@ -351,6 +397,8 @@ def finish(drive,evdir,runtime,approval,sha,prior,interim,evidence,shards,bounds
 def handover(drive,workspace,shared):
     commit=os.environ["GITHUB_SHA"]
     suffix="CONTINUATION" if os.environ.get("R124_EVIDENCE_CONTINUATION")=="true" else "APPROVAL"
+    if os.environ.get("R124_ARCHIVE_RECOVERY")=="true":
+        suffix="ARCHIVE_RECOVERY"
     ref=drive.child(workspace,f"R12_4_P1_{suffix}_{commit}.json")["id"]
     cfg=json.loads(drive.raw(ref))
     require(cfg["task_id"]==TASK and cfg["deploy_commit"]==commit,"R124_H_SPEC")
@@ -364,6 +412,7 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("--output",type=Path)
     parser.add_argument("--handover",action="store_true")
+    parser.add_argument("--archive-recovery",action="store_true")
     args=parser.parse_args()
     with recovery_policy():
         drive=Drive(token())

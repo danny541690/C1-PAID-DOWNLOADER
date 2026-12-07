@@ -135,7 +135,8 @@ def execute(drive,workspace,output):
     require(sha==extension["original_release_sha256"] and approval["spec_sha256"]==extension["spec_sha256"],"R124_EXTENSION_OLD_AUTHORITY")
     inputs=extension["inputs"]
     before=r123_runtime.checked(drive,inputs["prior_report"])
-    require(before["release_sha256"]==sha and before["operational_wait"] is None and before["state"]=="COMPLETE_WITH_DOWNLOAD_GAPS" and
+    require(before["run_id"]==extension["prior_closed_run"] and before["commit"]==extension["prior_closed_commit"] and
+            before["release_sha256"]==sha and before["operational_wait"] is None and before["state"]=="COMPLETE_WITH_DOWNLOAD_GAPS" and
             before["quota"]["lease_released"],"R124_EXTENSION_MUST_USE_CLOSED_BATCH_BOUNDARY")
     cases=r123_runtime.checked(drive,inputs["prior_cases"])
     registry=r123_runtime.checked(drive,inputs["prior_b11"])
