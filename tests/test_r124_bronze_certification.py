@@ -1,6 +1,9 @@
+import json
 import unittest
 
 from scripts.r11_backer import r124_adjudicate as audit, r124_coverage as coverage
+from scripts.r11_backer import r124_followup as followup
+from scripts.r11_backer.integration_pilot import digest
 
 
 class BronzeCertificationTests(unittest.TestCase):
@@ -50,3 +53,14 @@ class BronzeCertificationTests(unittest.TestCase):
     def test_repair_classifies_calendar_months_and_preserves_native_days(self):
         self.assertEqual(audit.stock_case_window({"observation_month":"1996-02","scope":"5301"}),
                          ("1996-02-01","1996-02-29","5301"))
+
+    def test_zero_price_placeholder_and_unavailable_archive_are_distinct(self):
+        stock={"observation_month":"1995-01","scope":"5301"}
+        scope={"keys":[],"sources":["jan"],"complete":True}
+        def witness(rows):
+            raw=json.dumps({"stat":"ok","tables":[{"subtitle":"5301 stock","totalCount":len(rows),"data":rows}]}).encode()
+            archive=type("Archive",(),{"read":lambda self,key:raw})()
+            return followup.stock_empty_witness(stock,scope,archive,{"jan":{"member":"jan","sha256":digest(raw)}})
+        self.assertIsNone(witness([]))
+        self.assertIsNone(witness([["84/01/05","0","0","--","--","--","12.5"]]))
+        self.assertEqual(witness([["84/01/05","0","0","--","--","--","--"]])[0]["explicit_no_price_dates"],["1995-01-05"])

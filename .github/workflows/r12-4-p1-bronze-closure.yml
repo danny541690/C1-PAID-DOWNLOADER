@@ -28,6 +28,7 @@ jobs:
       - name: Verify the inherited Bronze controller and incremental B11 contracts
         run: python3 -m unittest discover -s tests -p 'test_r12*.py' -v
       - name: Reconcile eight independent lanes and dispatch proven gaps through shared B00
+        if: ${{ !endsWith(github.event.head_commit.message, '[evidence-continuation]') }}
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
@@ -35,6 +36,14 @@ jobs:
           FINMIND_BACKER_TOKEN: ${{ secrets.FINMIND_BACKER_TOKEN }}
           GH_TOKEN: ${{ github.token }}
         run: python3 -m scripts.r11_backer.r124_workflow --output "$RUNNER_TEMP/r124-result.json"
+      - name: Apply the remaining readback and publisher dispositions from the verified master
+        if: endsWith(github.event.head_commit.message, '[evidence-continuation]')
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -m scripts.r11_backer.r124_followup --output "$RUNNER_TEMP/r124-evidence-result.json"
 
   H-shared-evidence:
     runs-on: ubuntu-latest
@@ -48,4 +57,5 @@ jobs:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          R124_EVIDENCE_CONTINUATION: ${{ endsWith(github.event.head_commit.message, '[evidence-continuation]') }}
         run: python3 -m scripts.r11_backer.r124_workflow --handover

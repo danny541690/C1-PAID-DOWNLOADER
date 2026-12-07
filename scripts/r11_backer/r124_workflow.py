@@ -43,8 +43,8 @@ class Recovery(r123_runtime.Runtime):
         return r123_requests.keyset(rows,dataset,symbol)
 
 
-def seal(drive, workspace):
-    commit = os.environ["GITHUB_SHA"]
+def seal(drive, workspace, commit=None):
+    commit = commit or os.environ["GITHUB_SHA"]
     approval_file = drive.child(workspace,f"R12_4_P1_APPROVAL_{commit}.json")["id"]
     raw = drive.raw(approval_file)
     approved = json.loads(raw)
@@ -350,7 +350,8 @@ def finish(drive,evdir,runtime,approval,sha,prior,interim,evidence,shards,bounds
 
 def handover(drive,workspace,shared):
     commit=os.environ["GITHUB_SHA"]
-    ref=drive.child(workspace,f"R12_4_P1_APPROVAL_{commit}.json")["id"]
+    suffix="CONTINUATION" if os.environ.get("R124_EVIDENCE_CONTINUATION")=="true" else "APPROVAL"
+    ref=drive.child(workspace,f"R12_4_P1_{suffix}_{commit}.json")["id"]
     cfg=json.loads(drive.raw(ref))
     require(cfg["task_id"]==TASK and cfg["deploy_commit"]==commit,"R124_H_SPEC")
     run,attempt=os.environ["GITHUB_RUN_ID"],os.environ["GITHUB_RUN_ATTEMPT"]
