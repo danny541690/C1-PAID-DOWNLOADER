@@ -47,13 +47,13 @@ def checked(drive, ref):
     return drive.checked(ref["id"],ref["sha256"],ref["size"])
 
 
-def check_provider_isolation(run):
+def check_provider_isolation(run, *, broker_workflow=WORKFLOW, entry_module="r123_runtime"):
     github = GitHub()
     workflow = github.json(f"/actions/workflows/{OLD_WORKFLOW}")
     require(workflow["state"] == "disabled_manually", "R123_OLD_WORKFLOW_MUST_REMAIN_FROZEN")
     old_runs = github.json(f"/actions/workflows/{OLD_WORKFLOW}/runs?per_page=10")["workflow_runs"]
     require(all(x["status"] == "completed" for x in old_runs), "R123_OLD_WORKFLOW_ACTIVE")
-    reviewed = inventory(argparse.Namespace(run=run), broker_workflow=WORKFLOW, entry_module="r123_runtime")
+    reviewed = inventory(argparse.Namespace(run=run), broker_workflow=broker_workflow, entry_module=entry_module)
     require(not reviewed["active_peer_runs"], "R123_COMPETING_BACKER_RUN_ACTIVE")
     return {"id": workflow["id"], "state": workflow["state"], "latest_run": old_runs[0]["id"],
             "known_consumer_workflows": reviewed["same_repository_secret_workflows"],
@@ -134,7 +134,12 @@ def batch_progress(name, directory, record):
 
 
 class Runtime:
-    def __init__(self, drive, workspace, release, release_sha, release_id, baseline):
+    campaign = CAMPAIGN
+    task_id = TASK
+    native_keys = staticmethod(r123_requests.keyset)
+    bound_rows = staticmethod(r123_requests.exact_bound_rows)
+
+    def __init__(self, drive, workspace, release, release_sha, release_id, baseline, *, extra_indexes=()):
         self.drive,self.release,self.release_sha,self.release_id=drive,release,release_sha,release_id
         self.access=drive.access
         self.run=int(os.environ["GITHUB_RUN_ID"])
@@ -154,7 +159,9 @@ class Runtime:
         delta_master_parent=drive.meta(release["inputs"]["delta"]["id"])["parents"][0]
         delta_root=drive.meta(delta_master_parent)["parents"][0]
         self.delta_index=drive.child(delta_root,"VERIFIED_REQUEST_INDEX",folder=True)["id"]
-        self.master.initialize({"task_id":TASK,"release_sha256":release_sha,"prior_master":release["inputs"]["delta"],
+        self.reuse_indexes=(self.old_index,self.delta_index,*extra_indexes,self.index)
+        self.master.initialize({"task_id":self.task_id,"release_sha256":release_sha,
+                               "prior_master":release["inputs"].get("r123_master",release["inputs"]["delta"]),
                                "prior_checkpoint":release["inputs"]["checkpoint"],"batches":{}})
         require(self.master.head()["state"]["release_sha256"]==release_sha,"R123_RELEASE_ALREADY_BOUND")
 
@@ -165,7 +172,7 @@ class Runtime:
         directory=private_dir(self.drive,self.batch_dir,name)
         stage=private_dir(self.drive,directory,"STAGING")
         journal=DriveJournal(private_dir(self.drive,directory,"EXECUTION"),self.access)
-        binding={"campaign":CAMPAIGN,"release_sha256":self.release_sha,"batch_label":name,
+        binding={"campaign":self.campaign,"release_sha256":self.release_sha,"batch_label":name,
                  "request_ids":[x["request_id"] for x in windows]}
         capacity=CapacityGuard(lambda:observed_drive(self.access))
         if find(directory,"BATCH_PLAN.json",self.access):
@@ -176,7 +183,7 @@ class Runtime:
             require(len(windows)==len({exact_query_key(x["parameters"]) for x in windows}),"R123_DUPLICATE_NEW_QUERY")
             existing = {}
             for item in windows:
-                for index in (self.old_index,self.delta_index,self.index):
+                for index in self.reuse_indexes:
                     if receipt := bronze_ledgers.known_capture(index,item,self.access):
                         existing[item["request_id"]] = {"item": item, "receipt": receipt, "index": index}
                         break
@@ -184,7 +191,7 @@ class Runtime:
             batch=bulk_batch.prepare_windows(binding,fresh,journal,self.access,stage,self.destination,
                                              capture=True,durable_uploads=True) | binding | {
                 "queue":name,"batch_number":int(name.split("_")[-1]),"created_at":int(time()),
-                "capture_policy":POLICY,"rd_policy":{"initial_circuit":{},"engine":CAMPAIGN},"existing":existing}
+                "capture_policy":POLICY,"rd_policy":{"initial_circuit":{},"engine":self.campaign},"existing":existing}
             batch=stable_json(batch)
             write_json(directory,"BATCH_PLAN.json",batch,self.access)
         require(all(batch[k]==v for k,v in binding.items()),"R123_BATCH_PINNED_REQUESTS")
@@ -208,7 +215,7 @@ class Runtime:
                 while (left:=book["paused"]/1000-time())>0:
                     sleep(min(60,left))
                 prior=autonomous_quota.open_book(self.account,parallel=True)
-            broker=rd_quota.AccountBroker(self.account,f"{self.run}:{self.attempt}:{CAMPAIGN}",current_view=prior,coalesce=True)
+            broker=rd_quota.AccountBroker(self.account,f"{self.run}:{self.attempt}:{self.campaign}",current_view=prior,coalesce=True)
             broker.acquire()
             try:
                 transport=FinMindTransport(broker,os.environ["FINMIND_BACKER_TOKEN"],preflight=False,payload=fetch_native_payload)
@@ -228,7 +235,7 @@ class Runtime:
             require(summary["checkpoint_sha256"]==cp_sha,"R123_ACCEPT_RESUME_WITNESS")
         else:
             summary=bronze_ledgers.summarize(batch,record,directory,self.index,self.access,master_sequence=number+1)
-            summary=stable_json(summary|{"checkpoint_sha256":cp_sha,"task_id":TASK})
+            summary=stable_json(summary|{"checkpoint_sha256":cp_sha,"task_id":self.task_id})
             write_json(directory,"B10_RECEIPTS.json",summary,self.access)
         completed=progress | {"b10":self.drive.child(directory,"B10_RECEIPTS.json")["id"],
                               "bronze_receipts":len(summary["receipts"]),"reused_receipts":len(batch["existing"])}
@@ -245,8 +252,8 @@ class Runtime:
                                         "truth_keys":[]})
                 continue
             native=read_capture(self.drive,{"receipt":receipt})
-            actual_keys=r123_requests.keyset(native,row["dataset"],row["symbol"])
-            bound=r123_requests.exact_bound_rows(native,item)
+            actual_keys=self.native_keys(native,row["dataset"],row["symbol"])
+            bound=self.bound_rows(native,item)
             covered=sorted(wanted&actual_keys)
             success=bound and (not wanted or wanted <= actual_keys)
             proof="PROBE_CONFIRMED" if row["phase"]=="probe" else "BRONZE_COVERAGE_CONFIRMED"

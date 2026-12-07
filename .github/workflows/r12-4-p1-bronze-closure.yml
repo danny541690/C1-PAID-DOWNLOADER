@@ -1,0 +1,51 @@
+name: R12.4-P1 Seven-Source Bronze Certification
+on:
+  push:
+    branches: [codex/r12-4-p1-bronze-closure]
+    paths:
+      - '.github/workflows/r12-4-p1-bronze-closure.yml'
+      - 'scripts/r11_backer/r124_*.py'
+      - 'tests/test_r124_*.py'
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: r12-1-bounded-preflight
+  cancel-in-progress: false
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  D-verify-and-resume:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the inherited Bronze controller and incremental B11 contracts
+        run: python3 -m unittest discover -s tests -p 'test_r12*.py' -v
+      - name: Reconcile eight independent lanes and dispatch proven gaps through shared B00
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          FINMIND_BACKER_TOKEN: ${{ secrets.FINMIND_BACKER_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -m scripts.r11_backer.r124_workflow --output "$RUNNER_TEMP/r124-result.json"
+
+  H-shared-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Archive the private governance and checkpoint event
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+        run: python3 -m scripts.r11_backer.r124_workflow --handover
