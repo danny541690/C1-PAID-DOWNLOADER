@@ -58,3 +58,22 @@ class AutonomousEvidenceTests(unittest.TestCase):
 
     def test_fresh_probe_plan_respects_native_month_roster(self):
         self.assertEqual(reconcile.initial_candidates([],{"known_partitions":{}},{"stock_groups":[]},[],{},[]),[])
+
+    def test_policy_history_boundaries_can_resume_without_query(self):
+        common = {"case_closed":False, "dataset":sources.INTEREST}
+        rows = [common|{"case_id":"floor", "processing_lane":"E07", "kind":"boundary"},
+                common|{"case_id":"policy-window", "processing_lane":"E02", "kind":"empty", "query":{"data_id":"SNB"}},
+                common|{"case_id":"unknown-policy", "processing_lane":"E02", "kind":"empty", "query":{"data_id":"unknown"}}]
+        results = reconcile.case_ledger(rows,[],{},{},[],{})
+        self.assertEqual([x["r125_policy_axis"]["state"] for x in results],
+                         ["DATASET_HISTORY_BOUNDARY","BANK_TOOL_IDENTIFIED","POLICY_TOOL_UNRESOLVED"])
+        self.assertEqual(results[1]["r125_policy_axis"]["tool"],"POLICY_RATE_WITH_HISTORICAL_REGIME")
+        self.assertTrue(all(not x["case_closed"] for x in results))
+
+    def test_inconsistent_prelisting_native_date_is_not_case_closure(self):
+        row = {"case_id":"early", "processing_lane":"E07", "case_closed":False, "kind":"boundary",
+               "dataset":"TaiwanStockCapitalReductionReferencePrice"}
+        evidence = {"dataset":row["dataset"], "credit_to_historical_coverage":False, "replacement_date":None}
+        result, = reconcile.case_ledger([row],[],{},{},[],{},{"early":evidence})
+        self.assertEqual(result["r125_native_date_anomaly"],evidence)
+        self.assertFalse(result["case_closed"])

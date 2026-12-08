@@ -110,6 +110,55 @@ def governance(drive, workspace):
     return release,digest(document),lock,prior,parent,base
 
 
+def recovery_binding(drive, workspace, release, release_sha, release_id):
+    """A new deployment may read the existing journal under its unchanged genesis release."""
+    resume = release.get("continuation")
+    if resume is None:
+        return release_sha, release_id
+    prior_ref = resume["genesis_release"]
+    genesis = read(drive, prior_ref)
+    require(not genesis.get("continuation") and all(genesis[key]==release[key] for key in
+            ("task_id","authorization","workflow","scope","spec","inputs")), "R125_RESUME_SAME_AUTHORIZATION")
+    require(drive.child(workspace, f"R12_5_RELEASE_{genesis['deploy_commit']}.json")["id"]==prior_ref["id"],
+            "R125_RESUME_GENESIS_RELEASE_PATH")
+    anchor = read(drive, resume["checkpoint"])
+    folder = drive.child(drive.child(workspace,"CONTROL",folder=True)["id"],"B00_MASTER",folder=True)["id"]
+    anchored = DriveJournal(folder,drive.access)
+    current = anchored.head()
+    require(drive.child(folder,anchored.name(anchor["sequence"]))["id"]==resume["checkpoint"]["id"] and
+            anchor["state"]["release_sha256"]==current["state"]["release_sha256"]==prior_ref["sha256"] and
+            all(current["state"]["batches"].get(name)==batch for name,batch in anchor["state"]["batches"].items()),
+            "R125_RESUME_DURABLE_CHECKPOINT")
+    return prior_ref["sha256"], prior_ref["id"]
+
+
+def archived_native_anomaly(drive, proof):
+    with ZipFile(BytesIO(exact_bytes(drive,proof))) as archive:
+        fact = json.loads(archive.read("R125_E07_NATIVE_DATE_FINDING.json"))
+        provider = archive.read("FinMind_pilot_native.json")
+        publisher = archive.read("TWSE_listed_company_registry_original.json")
+    require(digest(provider)==fact["finmind"]["raw_sha256"] and digest(publisher)==fact["twse"]["sha256"],
+            "R125_CONFIRMED_ANOMALY_RAW_SHAS")
+    require(fact["provider_original_date"] < fact["incorporation_date"] < fact["listed_date"] and
+            fact["replacement_date"] is None and not fact["credit_to_historical_coverage"],
+            "R125_INVALID_DATE_IS_NOT_COVERAGE")
+    return {fact["case_id"]: fact|{"proof_archive":proof}}
+
+
+def fx_extra_evidence(drive, proof, suspects):
+    retrieved = list(originals_from_snapshots(drive,[proof]))
+    require(len(retrieved)==1,"R125_EXACT_ARCHIVED_FX_WITNESS")
+    meta, body = retrieved[0]
+    day = "2026-11-27"
+    require(meta["keys"]==["bot_20261127_quote_archived"] and meta["source"]=="Bank of Taiwan" and
+            meta["intervals"]==[[day,day]] and body and any(len(row)>=6 and row[0].startswith("2026/11/27") and
+            "USD" in row[1] for row in sources.TableHTML(body).rows),"R125_EXACT_ARCHIVED_FX_DATE")
+    known = {d for row in suspects.get(sources.FX,{}).get("observations",[]) for d in row.get("native_dates",[])}
+    requests = [] if day in known else [resolve.candidate(sources.FX,None,day,day,[(day,"USD")],
+                                                        meta["keys"][0],"E01","probe")]
+    return retrieved, requests
+
+
 def recover_history(drive, folder, inputs):
     history=json.loads(gzip.decompress(exact_bytes(drive,inputs["github_inventory"])))
     logs=read(drive,inputs["github_logs"])
@@ -200,14 +249,14 @@ def record_public_receipts(drive, folders, stages):
     return object_file(drive,folders["B10_RECEIPTS"],"R125_NEW_B10_RECEIPTS.json",refs)
 
 
-def adjudicate_lines(drive, folder, previous, evidence, wide, stocks, observed, swaps):
+def adjudicate_lines(drive, folder, previous, evidence, wide, stocks, observed, swaps, anomalies):
     active={lane:[row for row in previous if not row["case_closed"] and row.get("processing_lane")==lane]
             for lane in resolve.LANES}
 
     def process(lane):
         with recovery_policy():
             scope=active[lane]
-            decisions=resolve.case_ledger(scope,evidence,wide,stocks,observed,swaps)
+            decisions=resolve.case_ledger(scope,evidence,wide,stocks,observed,swaps,anomalies)
             checkpoint=object_file(drive,folder,f"R125_{lane}_FINAL_CHECKPOINT.json",
                            {"lane":lane,"total":len(decisions),"case_states":{x["case_id"]:x["r125_state"] for x in decisions}})
             return lane,decisions,checkpoint
@@ -258,7 +307,8 @@ def execute(drive,work,args):
         src=drive.child(parent_board,name,folder=True)["id"]
         inherited.append(drive.child(drive.child(src,"CONTROL",folder=True)["id"],"VERIFIED_REQUEST_INDEX",folder=True)["id"])
     transport_auth=parent|{"inputs":parent["inputs"]|{"r123_master":ins["prior_master"],"checkpoint":ins["prior_checkpoint"]}}
-    runtime=Runner(drive,work,transport_auth,release_sha,release_id,base,extra_indexes=inherited)
+    genesis_sha, genesis_id = recovery_binding(drive,work,release,release_sha,release_id)
+    runtime=Runner(drive,work,transport_auth,genesis_sha,genesis_id,base,extra_indexes=inherited)
     state=runtime.master.head()
     if state["state"].get("terminal_fact"):
         if report_ref:=child_if_present(drive,mapping["FINAL_REPORT"],"R125_FINAL_BRONZE_CERTIFICATION.json"):
@@ -301,6 +351,8 @@ def execute(drive,work,args):
         state=new_state(runtime,state,sources=snapshots)
     snapshot=state["state"]["sources"]
     fetched=list(originals_from_snapshots(drive,snapshot))
+    fetched=[(m|{"status":"PUBLISHER_ACCESS_INTERSTITIAL"},b) if b and len(b)<12000 and
+            b"<title>Challenge Validation</title>" in b else (m,b) for m,b in fetched]
     evidence_table=[meta for meta,_ in fetched]
     refs=index|{"public_snapshots":snapshot}
     seen_execution=state["state"]["executions"]
@@ -349,14 +401,24 @@ def execute(drive,work,args):
         stage_plan=object_file(drive,mapping["B09_REPAIR"],"R125_PROBE_PLAN.json",{"candidates":qualification,"source_refs":snapshot})
     require(read(drive,stage_plan)["candidates"]==json.loads(encode(qualification)),"R125_REPLAY_PINNED_PROBES")
     repair_basis=stage_plan
+    anomalies, fx_requests = {}, []
+    if resume:=release.get("continuation"):
+        evidence_refs=resume["supplemental_evidence"]
+        anomalies=archived_native_anomaly(drive,evidence_refs["native_date_anomaly"])
+        additional,fx_requests=fx_extra_evidence(drive,evidence_refs["fx_publisher_day"],suspects)
+        fetched.extend(additional)
+        evidence_table.extend(meta for meta,_ in additional)
+        refs["recovery"] = {"genesis_release":resume["genesis_release"],"checkpoint":resume["checkpoint"],
+                            "supplemental_evidence":evidence_refs}
     collected, stages, claimed = [],[],set()
     isolate=None
-    for name,requested in (("QUALIFICATION_1",qualification),("CONFIRMED_REPAIR_2",None)):
+    for name,requested in (("QUALIFICATION_1",qualification),("CONFIRMED_REPAIR_2",None),("ARCHIVED_PUBLISHER_PROBE_3",fx_requests)):
         if requested is None:
             requested=resolve.confirms_repair(qualification,collected,ndc,by_name)
         if not requested:
             continue
-        compiled=[resolve.special_compile(x,by_name,repair_basis) for x in requested]
+        basis=evidence_refs["fx_publisher_day"] if name=="ARCHIVED_PUBLISHER_PROBE_3" else repair_basis
+        compiled=[resolve.special_compile(x,by_name,basis) for x in requested]
         keys={exact_query_key(x["parameters"]) for x in compiled}
         require(len(keys)==len(compiled) and not keys & claimed and
                 len(claimed|keys)<=release["scope"]["maximum_distinct_queries"],"R125_AUTHORIZED_SCOPE_CANDIDATES")
@@ -374,7 +436,7 @@ def execute(drive,work,args):
             publish_state(drive,mapping["FINAL_REPORT"],progress,args)
             return
     cert,lane_checkpoints=adjudicate_lines(drive,mapping["EVIDENCE_TASKS"],cases,evidence_table,wide,
-                                          matrix["stock_case_truth"],collected,swaps)
+                                          matrix["stock_case_truth"],collected,swaps,anomalies)
     b11=resolve.endings(registry,matrix,cert,collected,suspects,ndc,official_index)
     closed=sum(row["case_closed"] for row in cert)
     new_closed=closed-prior["all_closed"]
@@ -419,7 +481,8 @@ def execute(drive,work,args):
         official_issuer_day_keys=len(official_keys),unmatched_legacy_swap_dates=len(swaps),
         incremental_gap_keys_planned=len(expected_gaps),incremental_gap_keys_verified=len(resolved_gaps),
         repairs_with_coverage=sum(x["phase"]=="repair" and x["outcome"]=="BRONZE_COVERAGE_CONFIRMED" for x in collected),
-        provider_isolation=isolate,publication_scope="R125_A_B_C_NATIVE_KEY_COMPARISON")
+        provider_isolation=isolate,publication_scope="R125_A_B_C_NATIVE_KEY_COMPARISON",
+        native_date_anomalies=list(anomalies.values()),genesis_release_sha256=genesis_sha)
     object_file(drive,mapping["FINAL_REPORT"],"R125_FINAL_BRONZE_CERTIFICATION.json",decisive)
     publish_state(drive,mapping["FINAL_REPORT"],decisive,args)
 

@@ -286,8 +286,9 @@ def endings(prior_registry, matrix, cases, observations, suspects, official_mont
     return rows
 
 
-def case_ledger(prior, metadata, wide, stock_evidence, observations, official_access):
+def case_ledger(prior, metadata, wide, stock_evidence, observations, official_access, native_anomalies=None):
     result = []
+    native_anomalies = native_anomalies or {}
     observed = defaultdict(list)
     for o in observations:
         for case in o["case_ids"]:
@@ -316,10 +317,16 @@ def case_ledger(prior, metadata, wide, stock_evidence, observations, official_ac
                 updated.update(case_closed=True,r125_state="CASE_CLOSED_DUAL_ISSUER_NO_INSTITUTIONAL_PUBLICATION",
                                r125_remaining_condition=None)
         if ds==INTEREST:
-            q = row["query"]
-            bank,tool,url=POLICY_TOOLS[q["data_id"]]
-            updated["r125_policy_axis"]={"bank":bank,"tool":tool,"official_url":url,
-                 "provider_period_position":row.get("policy_observation_position"),"bis_variable_changes_are_events":False}
+            symbol = (row.get("query") or {}).get("data_id")
+            axis = {"provider_period_position":row.get("policy_observation_position"),
+                    "bis_variable_changes_are_events":False}
+            if symbol in POLICY_TOOLS:
+                bank, tool, url = POLICY_TOOLS[symbol]
+                axis.update(bank=bank, tool=tool, official_url=url, state="BANK_TOOL_IDENTIFIED")
+            else:
+                axis.update(state="DATASET_HISTORY_BOUNDARY" if row.get("kind")=="boundary" else "POLICY_TOOL_UNRESOLVED",
+                            code=symbol, known_provider_codes=sorted(POLICY_TOOLS))
+            updated["r125_policy_axis"] = axis
         if ds==SWAP:
             updated["r125_cb_publication"]={"product":"CBDAS002","exact_day":row["query"]["start_date"],
                                            "archived_candidates":official_access.get(row["query"]["start_date"],[])}
@@ -334,6 +341,11 @@ def case_ledger(prior, metadata, wide, stock_evidence, observations, official_ac
             updated["r125_provider_publication"]={"date":"2015-07-27","published_volume":7000,
                 "rate":None,"native_borrowing_fee_evidence":row.get("supplemental"),
                 "remaining":"供應者對只公布券差數量的列是否保留仍待證"}
+        if key in native_anomalies:
+            observation = native_anomalies[key]
+            require(observation["dataset"]==ds, "R125_NATIVE_ANOMALY_CASE_DATASET")
+            updated["r125_native_date_anomaly"] = observation
+            updated["r125_remaining_condition"] = "異常原生日期已排除於覆蓋，正確事件日與 FinMind 歷史起點仍待確認"
         result.append(updated)
     require(len(result)==len(prior)==len({r["case_id"] for r in result}),"R125_SOURCE_CASE_MEMBERSHIP")
     return result
