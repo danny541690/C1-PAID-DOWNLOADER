@@ -50,6 +50,13 @@ class Control:
         self.auth_ref = old.ref(drive,drive.child(self.phase,AUTH)["id"])
         self.release = old.read(drive,self.auth_ref)
         self.refs = self.release["inputs"]
+        effective_code=run_info()["code_sha"]
+        if self.release["code_sha"]!=effective_code:
+            name=f"P2_CONTINUATION_{effective_code}.json"
+            change=old.read(drive,old.ref(drive,drive.child(self.phase,name)["id"]))
+            require(change["task_id"]==TASK and change["base_release"]==self.auth_ref and change["previous_master"]==self.refs["master24"] and
+                    change["code_sha"]==effective_code and change["budget"]==self.release["budget"] and
+                    change["mode"]=="RESUME_WITH_IMMUTABLE_CHECKPOINTS_AND_UNCHANGED_AUTHORIZATION","P2_CONTINUATION_BINDING")
         self.baseline = old.read(drive,self.refs["r125_certificate"])
         anchor=old.read(drive,self.refs["master24"])
         self.m24=anchor
@@ -59,7 +66,7 @@ class Control:
         self.master=DriveJournal(parent,drive.access)
         self.head=self.master.head()
         b=self.release["budget"]
-        require(self.release["task_id"]==TASK and self.release["phase_folder"]==self.phase and self.release["code_sha"]==run_info()["code_sha"]
+        require(self.release["task_id"]==TASK and self.release["phase_folder"]==self.phase
                 and self.release["authorized_scope"]=="USER_P2_BRONZE_DAILY_OR_LOWER_EXISTING_SCOPE" and
                 0<=b["max_http_total"]<=3 and b["max_attempts_per_request"]==3 and b["max_distinct"]<=1,"P2_RELEASE_AUTHORIZATION")
         require(anchor["sequence"]==24 and self.refs["master24"]["sha256"]==PRIOR_SHA and
@@ -77,7 +84,7 @@ class Control:
         return old.child_if_present(self.drive,folder or self.outputs,name)
 
     def save(self, name, obj, folder=None):
-        return old.object_file(self.drive,folder or self.outputs,name,obj)
+        return old.immutable(self.drive,folder or self.outputs,name,encode(obj),"application/json")
 
     def contents(self, ref):
         return old.read(self.drive,ref)

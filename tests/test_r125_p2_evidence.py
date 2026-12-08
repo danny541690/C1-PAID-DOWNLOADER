@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from scripts.r11_backer import r125_index, r125_p2_replay as replay, r125_p2_rules as rules, rc_pipeline
+from scripts.r11_backer import r125_index, r125_p2, r125_p2_replay as replay, r125_p2_rules as rules, rc_pipeline
 from scripts.r11_backer.integration_pilot import digest, encode
 
 
@@ -79,3 +79,12 @@ class BronzeP2EvidenceTests(unittest.TestCase):
             terminal=rc_pipeline.after_failure(item,task,outcome,10,attempt_limit=3)
         self.assertEqual(terminal["status"],"REPAIR")
         self.assertEqual(terminal["rc_errors"][0]["attempt"],3)
+
+    def test_p2_write_uses_immutable_exact_size_reader(self):
+        phase=r125_p2.Control.__new__(r125_p2.Control)
+        phase.drive=object()
+        phase.outputs="private_outputs"
+        obj={"native_keys":[["2023-09-28","2330"]]}
+        with patch.object(r125_p2.old,"immutable",return_value={"id":"saved"}) as persist:
+            self.assertEqual(phase.save("B11.json",obj),{"id":"saved"})
+        persist.assert_called_once_with(phase.drive,"private_outputs","B11.json",encode(obj),"application/json")
