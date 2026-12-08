@@ -1,0 +1,74 @@
+name: R12.5 Autonomous Historical Bronze Certification
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/r12-5-autonomous-bronze.yml']
+  workflow_dispatch:
+  schedule:
+    - cron: '*/10 * * * *'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: r12-1-bounded-preflight
+  cancel-in-progress: false
+
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+  R125_DEPLOY_COMMIT: '2eeb4f1cf7bd6591cb9aa4c84026d2e53e3773d6'
+
+jobs:
+  D-evidence-controller:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.R125_DEPLOY_COMMIT }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the exact governance release and regression tests
+        run: |
+          test "$(git rev-parse HEAD)" = "$R125_DEPLOY_COMMIT"
+          python3 -m unittest discover -s tests -p 'test_r12*.py' -v
+      - name: Continue from the durable Bronze Master and evidence queue
+        id: r125
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          FINMIND_BACKER_TOKEN: ${{ secrets.FINMIND_BACKER_TOKEN }}
+        run: python3 -m scripts.r11_backer.r125_controller --output "$RUNNER_TEMP/r125.json"
+      - name: Dispatch the next checkpoint on the registered workflow
+        if: steps.r125.outputs.continue == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run r12-5-autonomous-bronze.yml --repo "$GITHUB_REPOSITORY" --ref main
+      - name: Retire the watchdog after the terminal Master is verified
+        if: steps.r125.outputs.terminal == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow disable r12-5-autonomous-bronze.yml --repo "$GITHUB_REPOSITORY"
+
+  H-evidence-handover:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.R125_DEPLOY_COMMIT }}
+          persist-credentials: false
+      - name: Record the private run and release lineage
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+        run: python3 -m scripts.r11_backer.r125_controller --handover
