@@ -1,0 +1,129 @@
+name: R12.5 P2 Bronze Evidence Closure
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/r12-5-p2-evidence-closure.yml']
+  workflow_dispatch:
+  schedule:
+    - cron: '*/10 * * * *'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: r12-1-bounded-preflight
+  cancel-in-progress: false
+
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+  R125P2_CODE: 'P2_BUILD_PIN'
+  GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+  GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+  GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+
+jobs:
+  replay:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 28
+    permissions:
+      contents: read
+      actions: write
+    outputs:
+      ready: ${{ steps.replay.outputs.ready }}
+      done: ${{ steps.replay.outputs.done }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.R125P2_CODE }}
+          persist-credentials: false
+      - name: Verify pinned code and Bronze regressions
+        run: |
+          test "$(git rev-parse HEAD)" = "$R125P2_CODE"
+          python3 -m unittest discover -s tests -p 'test_r12*.py' -v
+      - name: Replay existing originals and all baseline decisions
+        id: replay
+        run: python3 -m scripts.r11_backer.r125_p2 replay
+      - name: Dispatch the next readback checkpoint
+        if: steps.replay.outputs.followup == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run r12-5-p2-evidence-closure.yml --repo "$GITHUB_REPOSITORY" --ref main
+
+  verify_replay:
+    needs: replay
+    if: needs.replay.outputs.ready == 'true' && needs.replay.outputs.done == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 26
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.R125P2_CODE }}
+          persist-credentials: false
+      - name: Independently verify zero-request replay and bounded delta
+        run: python3 -m scripts.r11_backer.r125_p2_verify replay
+
+  incremental:
+    needs: verify_replay
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    outputs:
+      ready: ${{ steps.delta.outputs.ready }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.R125P2_CODE }}
+          persist-credentials: false
+      - name: Resume the finite B00 and B09 manifest and archive B10
+        id: delta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FINMIND_BACKER_TOKEN: ${{ secrets.FINMIND_BACKER_TOKEN }}
+        run: python3 -m scripts.r11_backer.r125_p2 incremental
+
+  verify_final:
+    needs: incremental
+    if: needs.incremental.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.R125P2_CODE }}
+          persist-credentials: false
+      - name: Read back final native keys and originals before commit
+        run: python3 -m scripts.r11_backer.r125_p2_verify final
+
+  reconcile_master:
+    needs: verify_final
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.R125P2_CODE }}
+          persist-credentials: false
+      - name: Commit the audited successor and then publish its outer index
+        id: commit
+        run: python3 -m scripts.r11_backer.r125_p2 commit
+      - name: Retire completed P2 watchdog
+        if: steps.commit.outputs.terminal == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow disable r12-5-p2-evidence-closure.yml --repo "$GITHUB_REPOSITORY"
+
+  handover:
+    needs: reconcile_master
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.R125P2_CODE }}
+          persist-credentials: false
+      - name: Append independent handover to the shared Drive folder
+        run: python3 -m scripts.r11_backer.r125_p2 handover

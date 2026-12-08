@@ -182,30 +182,50 @@ def wide_summary(coverage, daily, official):
     return result
 
 
+def query_shape(item, actual, *, mode=None):
+    start, end = item.get("query_start"), item.get("query_end")
+    if not start:
+        return "SNAPSHOT_OR_UNDATED_QUERY"
+    if any(day < start or end and day > end for day in actual):
+        return "RETURNED_OUTSIDE_QUERY_BOUNDS"
+    if not actual:
+        return "VERIFIED_EMPTY_RESPONSE"
+    if start == end:
+        return "LEGAL_SINGLE_DAY" if item.get("query", {}).get("end_date") or mode == "MARKET_DAY" else "START_ONLY_CONTRACT_UNPROVEN"
+    if mode == "EVENT_RANGE":
+        return "SPARSE_EVENT_RANGE"
+    if end and end > start and actual == [start]:
+        return "MULTIDAY_RETURNED_START_ONLY"
+    return "OBSERVED_RANGE"
+
+
+def inspect_original(drive, item, *, mode=None):
+    with recovery_policy():
+        try:
+            rows = read_native(drive, item)
+        except (OSError, ValueError, RuntimeError, EOFError) as exc:
+            return item | {"status": "READBACK_UNAVAILABLE", "error_class": type(exc).__name__}
+    actual = sorted({str(x["date"]) for x in rows if x.get("date")})
+    return item | {"status": "DUAL_SHA_ORIGINAL_READBACK", "native_dates": actual,
+                   "fields": sorted({key for row in rows for key in row}), "raw_rows": len(rows),
+                   "query_shape": query_shape(item, actual, mode=mode)}
+
+
 def suspicious(drive, scope):
-    """The accepted receipt only credits its actual dates, regardless of query length."""
+    """Inspect the entire eligible receipt set; P2 persists the batches as it walks them."""
     output = {}
-    for ds in EARLIEST_CHECKS:
-        inspected = [item for item in scope.get(ds,[]) if ds!="TaiwanStockCapitalReductionReferencePrice" or
-                     item["actual_start"]==min((q["actual_start"] for q in scope[ds] if q["actual_start"]),default=None)]
-        observations = []
-        for item in inspected:
-            if len(inspected)>20:
-                break
-            try:
-                raw = read_native(drive,item)
-            except (OSError,ValueError):
-                observations.append(item|{"status":"READBACK_UNAVAILABLE"})
-                continue
-            actual=sorted({str(x["date"]) for x in raw if x.get("date")})
-            names=sorted({k for row in raw[:3] for k in row})
-            observations.append(item|{"status":"DUAL_SHA_ORIGINAL_READBACK","native_dates":actual,
-                                      "fields":names,"raw_rows":len(raw)})
-        term = "AUDIT_ARCHIVE_QUERY_MODE"
-        positive = [r for r in observations if r.get("native_dates")]
-        if positive and all(len(r["native_dates"])==1 and r["query_start"]==r["native_dates"][0] for r in positive):
+    for dataset in sorted(EARLIEST_CHECKS):
+        eligible = scope.get(dataset, [])
+        observations = [inspect_original(drive, item) for item in eligible]
+        positive = [row for row in observations if row.get("native_dates")]
+        shapes = {row["query_shape"] for row in positive}
+        if shapes == {"MULTIDAY_RETURNED_START_ONLY"}:
             term = "RANGE_ONLY_RETURNED_START_DAY"
-        elif ds==BI and len(positive)==1 and len(positive[0]["native_dates"])==1:
+        elif dataset == BI and len(positive) == 1 and len(positive[0]["native_dates"]) == 1:
             term = "ONLY_ONE_RELEASE_MONTH_ACQUIRED"
-        output[ds]={"findings":term,"observations":observations,"receipt_count":len(scope.get(ds,[]))}
+        else:
+            term = "AUDIT_ARCHIVE_QUERY_MODE"
+        unreadable = sum(row["status"] != "DUAL_SHA_ORIGINAL_READBACK" for row in observations)
+        output[dataset] = {"findings": term, "observations": observations, "receipt_count": len(eligible),
+                           "eligible": len(eligible), "scanned": len(eligible), "unreadable": unreadable, "remaining": 0}
     return output

@@ -139,7 +139,8 @@ class Runtime:
     native_keys = staticmethod(r123_requests.keyset)
     bound_rows = staticmethod(r123_requests.exact_bound_rows)
 
-    def __init__(self, drive, workspace, release, release_sha, release_id, baseline, *, extra_indexes=()):
+    def __init__(self, drive, workspace, release, release_sha, release_id, baseline, *, extra_indexes=(),
+                 checkpoint_folder="B00_MASTER"):
         self.drive,self.release,self.release_sha,self.release_id=drive,release,release_sha,release_id
         self.access=drive.access
         self.run=int(os.environ["GITHUB_RUN_ID"])
@@ -147,7 +148,7 @@ class Runtime:
         self.store=private_dir(drive,workspace,"CONTROL")
         self.batch_dir=private_dir(drive,self.store,"BATCHES")
         self.index=private_dir(drive,self.store,"VERIFIED_REQUEST_INDEX")
-        self.master=DriveJournal(private_dir(drive,self.store,"B00_MASTER"),self.access)
+        self.master=DriveJournal(private_dir(drive,self.store,checkpoint_folder),self.access)
         self.baseline=baseline
         self.bronze=drive.child(ROOT,"20_BRONZE",folder=True)["id"]
         shared=Sealed(self.access).account_folder()
@@ -168,7 +169,7 @@ class Runtime:
     def destination(self,item,access,*,create):
         return month_folder(self.bronze,Task(item["dataset"],item["start"],item["end"]),access,create=create)
 
-    def on_batch(self,name,windows):
+    def on_batch(self,name,windows,*, bounded_policy=None):
         directory=private_dir(self.drive,self.batch_dir,name)
         stage=private_dir(self.drive,directory,"STAGING")
         journal=DriveJournal(private_dir(self.drive,directory,"EXECUTION"),self.access)
@@ -201,7 +202,7 @@ class Runtime:
                 task["ready_at"]=batch["created_at"]
             journal.initialize(first)
         record=journal.head()
-        for tick in range(3):
+        for tick in range(1 if bounded_policy else 3):
             if all(t["status"] in bronze_ledgers.TERMINAL for t in record["state"]["tasks"].values()):
                 break
             prior=autonomous_quota.open_book(self.account,parallel=True)
@@ -210,7 +211,7 @@ class Runtime:
                 return batch_progress(name,directory,record) | {"wait":"STOP_AUTH"}
             if book["paused"]>int(time()*1000):
                 due=book["paused"]/1000-time()
-                if not(0<due<=3605) or tick==2:
+                if bounded_policy or not(0<due<=3605) or tick==2:
                     return batch_progress(name,directory,record) | {"wait":"WAIT_PROVIDER","next_retry_epoch":book["paused"]/1000}
                 while (left:=book["paused"]/1000-time())>0:
                     sleep(min(60,left))
@@ -219,15 +220,20 @@ class Runtime:
             broker.acquire()
             try:
                 transport=FinMindTransport(broker,os.environ["FINMIND_BACKER_TOKEN"],preflight=False,payload=fetch_native_payload)
+                limits={"seconds":35*60}
+                if bounded_policy:
+                    limits={"seconds":bounded_policy["seconds"],"attempt_limit":bounded_policy["attempts"],"yield_on_retry":True}
                 record=rc_pipeline.dispatch(batch,record,journal,self.access,self.run,transport,capacity,self.destination,
-                                            prior_book=prior[1],seconds=35*60,repair_only=True)
+                                            prior_book=prior[1],repair_only=True,**limits)
             finally:
                 broker.close()
             if (record["state"].get("capacity_guard") or {}).get("can_admit") is False:
                 return batch_progress(name,directory,record) | {"wait":"WAIT_CAPACITY"}
         progress = batch_progress(name,directory,record)
         if not all(k in bronze_ledgers.TERMINAL for k in progress["states"]):
-            return progress | {"wait":"RUNNING_REPAIR"}
+            pending_due=min((rc_pipeline.due(task) for task in record["state"]["tasks"].values()
+                             if task["status"] not in bronze_ledgers.TERMINAL),default=0)
+            return progress | {"wait":"RUNNING_REPAIR","next_retry_epoch":pending_due} if bounded_policy else progress|{"wait":"RUNNING_REPAIR"}
         cp_sha=digest(encode(record))
         number=self.master.head()["sequence"]
         if find(directory,"B10_RECEIPTS.json",self.access):

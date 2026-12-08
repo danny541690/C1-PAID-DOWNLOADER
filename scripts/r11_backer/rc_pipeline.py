@@ -43,7 +43,7 @@ def drive_failure(item, task, operation, error, run, now, file_id):
     return updated | {"status": "REPAIR"}
 
 
-def after_failure(item, task, outcome, now, cooldown=0):
+def after_failure(item, task, outcome, now, cooldown=0, *, attempt_limit=RC_ATTEMPTS):
     if not outcome.get("retryable") or outcome["event"] != "HTTP_ATTEMPT":
         return rb.apply_result(item, task, outcome, now)
     pending = task["pending"]
@@ -54,11 +54,12 @@ def after_failure(item, task, outcome, now, cooldown=0):
              "error_message": outcome.get("source_error_message") or message, "at": now, "next_retry_at": due, "task_id": item["task_id"],
              "request_id": item["request_id"], "reservation_id": pending["grant_id"], "file_id": pending["id"], "run_id": pending["run"]}
     changed = {k: value for k, value in changed.items() if k != "pending"}
-    return changed | {"status": "READY" if pending["attempt"] < RC_ATTEMPTS else "REPAIR", "reason": message, "retry_after": due,
+    return changed | {"status": "READY" if pending["attempt"] < attempt_limit else "REPAIR", "reason": message, "retry_after": due,
                       "rc_errors": changed.get("rc_errors", []) + [entry]}
 
 
-def recover_pending(batch, record, journal, access, now, book, run, *, except_keys=()):
+def recover_pending(batch, record, journal, access, now, book, run, *, except_keys=(), attempt_limit=RC_ATTEMPTS,
+                    reconcile_uncertain=False):
     """Verify the reserved Drive file and recover an interrupted upload before any source retry."""
     events = list(record["state"]["events"])
     tasks = dict(record["state"]["tasks"])
@@ -115,7 +116,10 @@ def recover_pending(batch, record, journal, access, now, book, run, *, except_ke
                 events = [row for row in events if row["request_id"] != grant or not row.get("unconfirmed")]
             else:
                 outcome = {"event": "HTTP_ATTEMPT", "message": "STAGED_OBJECT_CONFIRMED_ABSENT", "retryable": True}
-                tasks[key] = after_failure(item, task, outcome, now)
+                tasks[key] = after_failure(item, task, outcome, now, attempt_limit=attempt_limit)
+                if reconcile_uncertain:
+                    tasks[key] |= {"status":"REPAIR","reason":"P2_SOURCE_OUTCOME_UNCERTAIN_RECONCILE_FIRST",
+                                   "uncertain_reservation":grant}
                 rb.note_event(events, key, pending, {"event": "UNCERTAIN"})
     if tasks != record["state"]["tasks"]:
         return advance(journal, record, tasks=tasks, events=events)
@@ -137,7 +141,8 @@ def summarize_timings(samples):
 
 
 def dispatch(batch, record, journal, access, run, transport, capacity, destination, *, reference=None,
-             prior_book=None, seconds=35 * 60, max_workers=DOWNLOAD_WORKERS, repair_only=False):
+             prior_book=None, seconds=35 * 60, max_workers=DOWNLOAD_WORKERS, repair_only=False,
+             attempt_limit=RC_ATTEMPTS, yield_on_retry=False):
     bulk_batch.check_batch(batch, record)
     broker = transport.broker
     started = monotonic()
@@ -155,7 +160,8 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
     deferrals = 0
     reserve_after = 0
     items = {item["task_id"]: item for item in batch["items"]}
-    record = recover_pending(batch, record, journal, access, int(time()), prior_book or broker.book, run)
+    record = recover_pending(batch, record, journal, access, int(time()), prior_book or broker.book, run,
+                             attempt_limit=attempt_limit,reconcile_uncertain=yield_on_retry)
     record = keep_readback(capacity.check(flight_bytes(batch, record, native=True), new_batch=True), record, journal)
     circuit = dict(record["state"].get("rd_circuit", {}))
 
@@ -313,7 +319,7 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
                         files = journal.new_ids(len(chosen))
                     for item, file_id in zip(chosen, files, strict=True):
                         key = item["task_id"]
-                        pending = rb.pending_request(batch, item, tasks[key], file_id, now, run, attempt_limit=RC_ATTEMPTS)
+                        pending = rb.pending_request(batch, item, tasks[key], file_id, now, run, attempt_limit=attempt_limit)
                         before_claims[key] = tasks[key]
                         if durable:
                             lane = "B09" if pending["lane"] == "B09" else rd_lanes.execution_lane(item["lane"], occupied, assigned)
@@ -367,9 +373,12 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
                 scheduled = [due(task) for task in tasks.values() if task["status"] not in bronze_ledgers.TERMINAL and due(task) > now]
                 if not scheduled or capacity.hold_observation or broker.book["auth_hold"] or broker.book["paused"] > broker.clock():
                     break
+                if yield_on_retry and min(scheduled)-now >= 5:
+                    break
                 sleep(min(2, max(0.1, min(scheduled) - time())))
                 if min(scheduled) <= int(time()):
-                    record = recover_pending(batch, record, journal, access, int(time()), broker.book, run, except_keys=packed_due)
+                    record = recover_pending(batch, record, journal, access, int(time()), broker.book, run, except_keys=packed_due,
+                                             attempt_limit=attempt_limit,reconcile_uncertain=yield_on_retry)
                 continue
             completed, _ = wait(pending_jobs, timeout=1, return_when=FIRST_COMPLETED)
             if not completed:
@@ -401,7 +410,7 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
                     if outcome["event"] == "RESERVED_NOT_SENT":
                         rb.note_event(events, key, task["pending"], outcome)
                         tasks[key] = after_failure(item, task, outcome | {"event": "HTTP_ATTEMPT", "retryable": True}, int(time()),
-                                                   outcome.get("retry_at", 0))
+                                                   outcome.get("retry_at", 0), attempt_limit=attempt_limit)
                         continue
                     if outcome["event"] != "NOT_CHARGED":
                         rb.note_event(events, key, task["pending"], outcome)
@@ -410,7 +419,11 @@ def dispatch(batch, record, journal, access, run, transport, capacity, destinati
                         if value is not None:
                             measurements[name].append(value)
                     if data is None:
-                        tasks[key] = after_failure(item, task, outcome, int(time()), (broker.book["paused"] + 999) // 1000)
+                        tasks[key] = after_failure(item, task, outcome, int(time()), (broker.book["paused"] + 999) // 1000,
+                                                   attempt_limit=attempt_limit)
+                        if yield_on_retry and outcome["event"]=="HTTP_ATTEMPT" and outcome.get("retryable") and outcome.get("provider_code") is None:
+                            tasks[key] |= {"status":"REPAIR","reason":"P2_SOURCE_OUTCOME_UNCERTAIN_RECONCILE_FIRST",
+                                           "uncertain_reservation":task["pending"]["grant_id"]}
                         if durable and outcome["message"] in rd_contracts.DETERMINISTIC:
                             rd_contracts.mark_failure(circuit, item, outcome["message"])
                     else:
