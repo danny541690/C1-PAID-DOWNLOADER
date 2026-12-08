@@ -17,7 +17,7 @@ concurrency:
 
 env:
   PYTHONDONTWRITEBYTECODE: '1'
-  R125_DEPLOY_COMMIT: '2eeb4f1cf7bd6591cb9aa4c84026d2e53e3773d6'
+  R125_DEPLOY_COMMIT: '6aa56c1aab8993e6ecefb76ac9732f735882dd92'
 
 jobs:
   D-evidence-controller:
