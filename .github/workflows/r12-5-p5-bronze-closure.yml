@@ -12,7 +12,7 @@ concurrency:
 env:
   PYTHONDONTWRITEBYTECODE: '1'
   R125_EXECUTION_POLICY: BRONZE_ONLY
-  R125P5_CODE: '8bbde85d58daff2943e6b6e2e5110e09bdebe6cd'
+  R125P5_CODE: '2cd918d256dc12e4e724acb35453a01bcc33fdff'
   GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
   GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
   GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
@@ -92,7 +92,7 @@ jobs:
         run: python3 -m scripts.r11_backer.r125_p5_bronze publish
 
   bronze_handover:
-    if: always() && needs.bronze_intake.outputs.run_batch == 'true'
+    if: always() && (needs.bronze_intake.result != 'success' || needs.bronze_intake.outputs.run_batch == 'true')
     needs: [bronze_intake, bronze_execute, bronze_verify, bronze_publish]
     runs-on: ubuntu-latest
     timeout-minutes: 10
