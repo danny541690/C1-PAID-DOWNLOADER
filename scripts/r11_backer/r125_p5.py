@@ -81,7 +81,10 @@ class Control:
                 self.predecessor = io.ref(drive, self.current["master_file_id"]) | {"sequence": self.head["sequence"]}
                 prior_folder = drive.child(self.phase, marker["batch_folder_name"], folder=True)["id"]
                 self.previous_index = io.child_if_present(drive, prior_folder, "P5_RESULTS_INDEX.json")
-                require(self.previous_index is not None, "P5_COMMITTED_PREDECESSOR_INDEX_MISSING")
+                if self.previous_index is None:
+                    sealed = io.read(drive, self.current["manifest"])
+                    self.previous_index = result_index(self,self.current,self.predecessor,sealed["payload"],
+                                                       marker["previous_index"],folder=prior_folder)
         self.previous = self.anchor if self.predecessor == self.inputs["m27_master"] else io.read(drive, self.predecessor)
         self.previous_manifest = self.m27["payload"]["manifest"] if self.previous is self.anchor else self.previous["state"][r125_current.CURRENT]["manifest"]
         self.batch_folder_name = f"RUN_{self.info['run']}"
@@ -293,10 +296,14 @@ def backer(control, task, attempt):
     return stage
 
 
+def activity(state):
+    return rules.canonical([state["tasks"], state["attempts"]])
+
+
 def needs_replay(control, book):
-    if not book.state["published"] or campaign.eligible(book.state, int(time())):
-        return True
-    return any(a["state"]=="STARTED" for a in book.state["attempts"].values())
+    published = book.state["published"]
+    return (not published or published.get("activity_sha256") != activity(book.state) or
+            bool(campaign.eligible(book.state, int(time()))))
 
 
 def prepare(control):
@@ -467,7 +474,7 @@ def historical_approved_coverage(control, prev, decisions, paid, contract_update
     return out
 
 
-def evidence_certificate(control, scope, paid, captures):
+def evidence_certificate(control, scope, paid):
     """Read native propositions and matching Backer originals independently of the verdict."""
     proofs, observations = [], []
     bindings = control.closure_bindings.get(scope["case_id"], [])
@@ -554,7 +561,7 @@ def evaluate_cases(control, packages, originals, captures, facts, paid, response
         if ds == evidence.FEE:
             actionable = "Match the TWSE/TPEx source market, native row multiplicities and capture edition, retaining native rate tokens."
         verdict = {"state": old["state"], "closed": old["closed"], "reason": old["reason"], "next_requirement": actionable}
-        proofs, observations = evidence_certificate(control, scope, paid, captures)
+        proofs, observations = evidence_certificate(control, scope, paid)
         if opened := rules.decide(scope, proofs, observations):
             verdict |= opened | {"reason": opened["closure"], "next_requirement": None}
         outcome = {"case_id": ident, "scope": scope, "m27": {k:m27[ident][k] for k in ("state","closed","reason")},
@@ -764,6 +771,17 @@ def audit(control):
                       "raw_isolated_partitions":len(raw_proofs)}),flush=True)
 
 
+def result_index(control, pointer, latest, payload, predecessor_index, *, folder=None):
+    identity = pointer["identity"]
+    result = {"task_id":rules.TASK,"CURRENT":pointer,"master":latest,"manifest":pointer["manifest"],
+              "audit":pointer["independent_audit"],"previous_index":predecessor_index,"outputs":payload["outputs"],
+              "report":payload["report"],"execution":payload["execution"],"rules_version":rules.RULES}
+    ref = control.save("P5_RESULTS_INDEX.json",bronze.identity_item(identity,result),folder=folder)
+    control.save("CURRENT.json",bronze.identity_item(identity,{"CURRENT":pointer,"master":latest,"index":ref,
+        "authoritative_reader":"python3 -m scripts.r11_backer.r125_current --require-current"}),folder=folder)
+    return ref
+
+
 def publish(control):
     manifest, identity, payload = sealed_results(control)
     approval = control.saved(AUDIT)
@@ -783,15 +801,10 @@ def publish(control):
     reread, resolved = r125_current.resolve(control.drive,control.master)
     require(final == reread and resolved == pointer,"P5_COMMITTED_MASTER_AND_CURRENT")
     latest = io.ref(control.drive,pointer["master_file_id"]) | {"sequence": final["sequence"]}
-    result = {"task_id":rules.TASK,"CURRENT":pointer,"master":latest,"manifest":manifest,"audit":approval,
-              "previous_index":control.previous_index,"outputs":payload["outputs"],"report":payload["report"],
-              "execution":payload["execution"],"rules_version":rules.RULES}
-    index = control.save("P5_RESULTS_INDEX.json",bronze.identity_item(identity,result))
-    control.save("CURRENT.json",bronze.identity_item(identity, {"CURRENT":pointer,"master":latest,"index":index,
-        "authoritative_reader":"python3 -m scripts.r11_backer.r125_current --require-current"}))
+    index = result_index(control,pointer,latest,payload,control.previous_index)
     book = control.campaign()
     def record(state):
-        state["published"] = {"master":latest,"revision":identity["revision"],"results":index}
+        state["published"] = {"master":latest,"revision":identity["revision"],"results":index,"activity_sha256":activity(state)}
         state["batches"][str(control.info["run"])] = {"manifest":manifest,"audit":approval,"master":latest}
     book.write(record)
     output(next_batch="true" if campaign.eligible(book.state,int(time())) else "false")

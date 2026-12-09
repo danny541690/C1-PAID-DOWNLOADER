@@ -206,7 +206,7 @@ def reconcile_history(drive, refs, originals, scopes, approved_sets, catalog):
                 for line in f:
                     row = json.loads(line)
                     counts["rows"] += 1
-                    counts[str(row.get("state") or row.get("category") or row.get("disposition") or "UNCLASSIFIED")] += 1
+                    counts[str(row.get("state") or row.get("r122_classification") or row.get("category") or row.get("disposition") or "UNCLASSIFIED")] += 1
                     if role == "EMPTY_LEDGER":
                         req = row.get("request_id")
                         counts["accepted_receipt_joined"] += req in downloads
@@ -219,9 +219,11 @@ def reconcile_history(drive, refs, originals, scopes, approved_sets, catalog):
                         req = row.get("request_id") or (row.get("finding") or {}).get("request_id")
                         counts["matched_existing_case"] += req in by_request
                         counts["accepted_receipt_joined"] += req in downloads
-                        label = str(row.get("disposition") or row.get("state") or "").upper()
+                        label = str(row.get("disposition") or row.get("state") or row.get("r122_classification") or "").upper()
                         if label in {"CONFIRMED_DOWNLOAD_GAP", "UNRESOLVED_CONTRACT_MAPPING", "RECEIPT_UNREADABLE"}:
                             issue(role, ref, row, label)
+                        if row.get("code"):
+                            counts["code:" + row["code"]] += 1
             scan[role] = {"reference": ref, "census": dict(counts)}
             continue
         data = document(drive, ref)
@@ -231,8 +233,10 @@ def reconcile_history(drive, refs, originals, scopes, approved_sets, catalog):
             leaves = [data.get("archive_readback", ()), data.get("run_history", ())]
         elif role == "DOWNLOAD_REPAIR":
             leaves = [data]
+        elif isinstance(data, dict):
+            leaves = [v for v in data.values() if isinstance(v, list)]
         else:
-            leaves = [data.get("requests", ()) if isinstance(data, dict) else data]
+            leaves = [data]
         rows = [row for group in leaves if isinstance(group, (list, tuple)) for row in group if isinstance(row, dict)]
         state_counts = Counter(str(r.get("reason") or r.get("state") or r.get("disposition") or r.get("outcome") or "INDEXED") for r in rows)
         for row in rows:
