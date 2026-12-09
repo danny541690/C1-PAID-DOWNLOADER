@@ -58,7 +58,7 @@ def reserve(book, task, url):
         raise
 
 
-def fetch(url):
+def fetch(url, *, include_retry=False):
     request=Request(url,headers={"Accept-Encoding":"identity","User-Agent":"JARVIS/0.98 public dated evidence"})
     try:
         response=build_opener(NoRedirect()).open(request,timeout=15)
@@ -70,6 +70,8 @@ def fetch(url):
         fields={"http":response.code,"content_type":response.headers.get("Content-Type"),
                 "http_last_modified":response.headers.get("Last-Modified"),
                 "location":response.headers.get("Location"),"retrieved_at":iso_now()}
+        if include_retry:
+            fields["retry_after"] = response.headers.get("Retry-After")
         try:
             body=response.read(MAX_BODY+1)
         except (OSError,IncompleteRead) as error:
