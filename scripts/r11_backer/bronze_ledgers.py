@@ -23,7 +23,9 @@ REPORTS = ("DOWNLOAD_LEDGER.json", "DATA_QUALITY_LEDGER.json", "B09_RESULTS.json
 
 
 def query_key(item):
-    return item["request_id"] if item["mode"] == "SNAPSHOT" else manifest.exact_query_key(item["parameters"])
+    if item["mode"] == "SNAPSHOT" or item.get("publication_revision"):
+        return item["request_id"]
+    return manifest.exact_query_key(item["parameters"])
 
 
 def accept_original(batch, item, task, access, reference):

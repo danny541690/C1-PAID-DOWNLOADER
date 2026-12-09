@@ -90,7 +90,7 @@ RD_LARGE_RAW = 64 * 1024 * 1024
 
 
 def compile_window(*, rule, mode, params, lane, venue, version, completeness, coverage, evidence,
-                   raw_limit, max_pages=1, capture=None, legacy_query=None):
+                   raw_limit, max_pages=1, capture=None, legacy_query=None, publication_revision=None):
     """Build a task-shaped manifest row compatible with B01–B10."""
     from .v2_registry import check_parameters
 
@@ -142,6 +142,13 @@ def compile_window(*, rule, mode, params, lane, venue, version, completeness, co
                 {encode(entry["native_key"]) for entry in coverage} <= expected, "COVERAGE_MUST_MATCH_NATIVE_KEYS")
     raw_rule = asdict(active)
     identity = request_id(mode, params, version, capture)
+    edition = {}
+    if publication_revision is not None:
+        require(isinstance(publication_revision, str) and re.fullmatch(r"[0-9a-f]{64}",publication_revision) and
+                evidence.get("p4_published_revision")==publication_revision and capture is None,
+                "UNPROVEN_PUBLICATION_REVISION")
+        identity = digest(encode([identity,publication_revision]))
+        edition = {"publication_revision":publication_revision}
     logical_ids = sorted(coverage_id(active.dataset, version, entry) for entry in coverage)
     require(len(logical_ids) == len(set(logical_ids)), "DUPLICATE_COVERAGE_ID")
     spectrum = {"market": venue, "research_venues": ["TWSE", "TPEx"],
@@ -152,7 +159,7 @@ def compile_window(*, rule, mode, params, lane, venue, version, completeness, co
             "scope": params.get("data_id", venue), "lane": lane, "market": venue, "start": first, "end": last,
             "anchor_month": first[:7], "capture_at": capture, "parameters": params, "native_contract": raw_rule,
             "contract_version": digest(encode(raw_rule)), "completeness": completeness, "coverage": spectrum,
-            "evidence": evidence, "raw_limit": raw_limit, "max_pages": max_pages, "legacy_query_key": legacy_query}
+            "evidence": evidence, "raw_limit": raw_limit, "max_pages": max_pages, "legacy_query_key": legacy_query}|edition
 
 
 def check_window(item):
@@ -165,7 +172,7 @@ def check_window(item):
                                  venue=item["market"], version=item["source_version"], completeness=item["completeness"],
                                  coverage=item["coverage"]["native_observations"], evidence=item["evidence"],
                                  raw_limit=item["raw_limit"], max_pages=item["max_pages"], capture=item["capture_at"],
-                                 legacy_query=item.get("legacy_query_key"))
+                                 legacy_query=item.get("legacy_query_key"),publication_revision=item.get("publication_revision"))
     require(encode({name: item[name] for name in regenerated}) == encode(regenerated), "NATIVE_WINDOW_BINDING")
     return rule
 
