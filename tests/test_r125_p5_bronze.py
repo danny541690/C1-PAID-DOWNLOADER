@@ -1,5 +1,6 @@
 """Regression tests for the Bronze-only execution path."""
 from copy import deepcopy
+import json
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
@@ -37,6 +38,23 @@ class TestBronze(TestCase):
                          [("2005-03","monthly"),("2015-02","monthly"),("2015-05","weekly")])
         self.assertTrue(all(r["exact_effective_day"]=="UNKNOWN" for r in facts))
         self.assertEqual(len(adapters.tdcc_pdf_columns(page.replace("改為按週公布","等待確認"))),2)
+
+    def test_publisher_zero_requires_exact_native_date_scope_and_declared_count(self):
+        payload = {"stat":"OK","fields":["成交日期","證券代號名稱"],"data":[],"notes":["成交總筆數：0筆"],
+                   "params":{"startDate":"20030601","endDate":"20030630","controller":"lending","action":"t13sa710"}}
+        self.assertTrue(adapters.publisher_lending(json.dumps(payload).encode(),"2003-06")["explicit_publisher_zero"])
+        self.assertIsNone(adapters.publisher_lending(json.dumps(payload|{"notes":[]}).encode(),"2003-06"))
+        self.assertIsNone(adapters.publisher_lending(json.dumps(payload).encode(),"2003-07"))
+
+    def test_boc_official_series_changes_do_not_certify_backer_event_scope(self):
+        body = {"seriesDetail":{"V39079":{"label":"Target for the overnight rate (business daily)",
+                 "metadata":{"unit":"Percent","frequency":"Business daily"}}},"observations":[
+                    {"d":"2020-03-01","V39079":{"v":"1"}},
+                    {"d":"2020-03-02","V39079":{"v":"1.00"}},
+                    {"d":"2020-03-03","V39079":{"v":"0.5"}}]}
+        out = adapters.bank_of_canada(json.dumps(body).encode())
+        self.assertEqual([x["observation_day"] for x in out["changes_in_observations"]],["2020-03-03"])
+        self.assertIs(out["is_provider_event_population"],False)
 
     def test_typed_policy_intersection_uses_series_and_tool_instead_of_exchange(self):
         root = case() | {"dataset": "InterestRate", "venue_platform": None,

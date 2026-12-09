@@ -1,6 +1,8 @@
 name: R12.5 P5 Bronze Evidence Closure
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
 
 permissions:
   actions: read
@@ -105,3 +107,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -m scripts.r11_backer.r125_p5_bronze handover
+
+  bronze_continue:
+    needs: bronze_publish
+    if: needs.bronze_publish.outputs.next_batch == 'true'
+    permissions:
+      actions: write
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Resume only from the committed campaign queue
+        run: gh workflow run r12-5-p5-bronze-closure.yml --repo "$GITHUB_REPOSITORY" --ref main

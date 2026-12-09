@@ -34,7 +34,7 @@ def output(**flags):
 
 
 class Control:
-    def __init__(self, drive):
+    def __init__(self, drive, *, lazy_batch=False):
         self.drive = drive
         self.info = execution()
         board, self.shared = roots(drive)
@@ -89,15 +89,23 @@ class Control:
         self.previous = self.anchor if self.predecessor == self.inputs["m27_master"] else io.read(drive, self.predecessor)
         self.previous_manifest = self.m27["payload"]["manifest"] if self.previous is self.anchor else self.previous["state"][r125_current.CURRENT]["manifest"]
         self.batch_folder_name = f"RUN_{self.info['run']}"
-        self.folder = private_dir(drive, self.phase, self.batch_folder_name)
+        if lazy_batch:
+            matches = list(drive.children(self.phase,f"name = '{self.batch_folder_name}'"))
+            require(len(matches)<=1 and all(row["shared"] is False and row["parents"]==[self.phase] and
+                    row["mimeType"]=="application/vnd.google-apps.folder" for row in matches),"P5_PRIVATE_RUN_FOLDER")
+            self.folder = matches[0]["id"] if matches else None
+        else:
+            self.folder = private_dir(drive, self.phase, self.batch_folder_name)
         self.state_dir = private_dir(drive, self.phase, "CAMPAIGN")
         self.body_dir = private_dir(drive, self.phase, "PUBLIC_ORIGINALS")
         self.runtime = None
 
     def saved(self, name):
-        return io.child_if_present(self.drive, self.folder, name)
+        return io.child_if_present(self.drive, self.folder, name) if self.folder else None
 
     def save(self, name, value, *, folder=None, packed=False):
+        if folder is None and self.folder is None:
+            self.folder = private_dir(self.drive, self.phase, self.batch_folder_name)
         data = encode(value)
         if packed:
             data = gzip.compress(data, mtime=0)
@@ -220,9 +228,10 @@ def seed_public(control):
     return result
 
 
-def task_candidates(control, state):
+def task_candidates(control, state, *, bindings=None):
     """Source bindings admit native tasks only from independently parsed target evidence."""
-    bindings = control.release.get("provider_bindings", [])
+    if bindings is None:
+        bindings = control.release.get("provider_bindings", [])
     if not bindings:
         return []
     candidates = []

@@ -14,7 +14,7 @@ import re
 
 from . import r125_controller as io, r125_current, r125_index, r125_p5 as p5
 from . import r125_p3_contracts as bronze, r125_p4_evidence as day_source
-from . import r125_p4_rules as older, r125_p5_evidence as evidence, r125_p5_rules as rules
+from . import r125_p4_reconcile as p4, r125_p4_rules as older, r125_p5_evidence as evidence, r125_p5_rules as rules
 from . import r125_p5_campaign as campaign, r125_p5_bronze_evidence as adapter
 from . import r125_sources
 from .cross_run_ledger import DriveJournal
@@ -44,7 +44,7 @@ def rule_sha():
 class Control(p5.Control):
     def __init__(self, drive):
         require_bronze()
-        super().__init__(drive)
+        super().__init__(drive, lazy_batch=True)
         release = self.update["bronze_repair"]
         require(release["task_id"]==TASK and self.continuation,"P5_BRONZE_CONTINUATION_KIND")
         self.repair = release
@@ -120,6 +120,7 @@ class Control(p5.Control):
         marker = self.head["state"].get("r125_bronze_repair",{})
         return (marker.get("task_id")==TASK and head.get("revision")==self.current["identity"]["revision"] and
                 marker.get("rules_sha256")==rule_sha() and
+                marker.get("input_manifest")==self.repair["input_manifest"] and
                 head.get("activity_sha256")==p5.activity(book.state) and not campaign.eligible(book.state,int(time())))
 
     def first(self):
@@ -171,6 +172,25 @@ def public_plan(control, scopes):
                                    "Locate historical official monthly and weekly issuance regime from the dated TDCC presentation.")]
 
 
+def provider_plan(control, state):
+    bindings = control.plan.get("provider_bindings",[])
+    tasks, checks = [], []
+    for binding in bindings:
+        group = {k:binding[k] for k in ("case_id","kind","parameters","official_ref")}
+        if control.first():
+            checks.append(group|{"state":"WAIT_FIRST_ZERO_BACKER_AUDIT"})
+            continue
+        try:
+            admitted = p5.task_candidates(control,state,bindings=[binding])
+        except (ValueError, RuntimeError, OSError, KeyError) as error:
+            checks.append(group|{"state":"WAIT_NATIVE_EXECUTOR_OR_INPUT_EVIDENCE","error_class":type(error).__name__})
+            continue
+        checks.append(group|{"state":"READY" if admitted else "NO_INDEPENDENT_INCREMENTAL_WORK",
+                             "tasks":[t["id"] for t in admitted]})
+        tasks.extend(admitted)
+    return tasks,checks
+
+
 def shutil_available(name):
     from shutil import which
     return which(name) is not None
@@ -190,6 +210,7 @@ def earliest_proofs(control, state, case_rows, originals):
                  r["scope"]["entity"] in {"5301","5302"}
                  for m in older.overlapping_months(r["scope"]["target_start"],r["scope"]["target_end"])},
         "taifex":{"taifex_large_fut","taifex_large_opt","taifex_large_fut_download","taifex_large_opt_download"},
+        "canada_policy":{"central_BOC"},
     }
     for family, names in candidates.items():
         for name in sorted(names):
@@ -255,6 +276,37 @@ def paid_summary(control, state, catalog):
             "p5_bronze_capture_kind":"REUSED_M29_B10_WHEN_SAME_RECEIPT_AND_SHA"}
 
 
+def archived_zar(control, receipt_ids):
+    b10 = control.sealed["identity_inputs"]["executed"]["b10"]
+    revision = control.sealed["outputs"]["REVISION_EVENTS"]["ref"]
+    originals = io.read(control.drive,b10)["receipts"]
+    events = evidence.document(control.drive,revision)["payload"]
+    results = []
+    for item in events:
+        if item["status"]!="ACCEPTED_B10_NATIVE_BYTES":
+            continue
+        receipt = originals[item["request_id"]]
+        query = receipt["files"][0]["params"]
+        if query["dataset"]!=bronze.FX:
+            continue
+        require(item["receipt_id"]==receipt["receipt_id"] and receipt["receipt_id"] in receipt_ids,
+                "P5_BRONZE_P4_RECEIPT_IDENTITY")
+        source = r125_index.original_row(bronze.FX,query,receipt,"0.98 R12.5 P4")
+        archive, rows = evidence.claim_capture(control.drive,source)
+        expected = {tuple(k["logical_key"]):k for k in item["keys"] if k["logical_key"][1]=="ZAR"}
+        selected = p4.normalized_fx(rows,{k[0] for k in expected})
+        for key in sorted(expected):
+            old = expected[key]
+            require(key in selected and old["current_native"]==selected[key],"P5_BRONZE_P4_REVISION_ORIGINAL_MISMATCH")
+            operation = older.compare_row(old["prior_native"]["observed"] if old["prior_native"] else None,selected[key])
+            require(operation==old["result"],"P5_BRONZE_P4_REVISION_RESULT_MISMATCH")
+            results.append({"native_key":list(key),"case_ids":item["case_ids"],"original":archive,"result":operation,
+                            "revision_source":revision,"b10":b10,"scope":"DATED_ZAR_KEY_ONLY",
+                            "row":selected[key],"supersedes":old["supersedes"],"full_parent_scope":False})
+    require(len(results)==4 and len({tuple(x["native_key"]) for x in results})==4,"P5_BRONZE_FOUR_SEALED_ZAR_KEYS")
+    return results
+
+
 def compact(proof):
     return {"work_id":proof["work_id"],"revision_id":proof["revision_id"],"source":proof["source"],
             "parser":proof["parser"],"kind":proof["kind"]}
@@ -274,6 +326,8 @@ def version_claims(case, sources):
         families += ["tdcc_history"]
     if ds=="InterestRate":
         families += ["interest_event"]
+        if symbol=="BOC":
+            families += ["central_BOC"]
     if ds in {older.FUT_LARGE,older.OPT_LARGE}:
         native = "fut" if ds==older.FUT_LARGE else "opt"
         families += [f"taifex_large_{native}",f"taifex_large_{native}_download"]
@@ -290,6 +344,8 @@ def proof_for_case(scope, proof):
                    native_platform=raw.get("platform") or "TWSE_BFIF8U",
                    publisher_statement="EXACT_MONTH_NATIVE_TABLE_FOR_PLATFORM",
                    provider_applicability="UNKNOWN_WITHOUT_DATE_AND_MARKET_CONTRACT")
+        if raw.get("explicit_publisher_zero"):
+            out["publisher_statement"] = "PUBLISHER_DECLARED_ZERO_FOR_THIS_PLATFORM_AND_MONTH"
         if proof["kind"]=="fee":
             out["explicit_native_null"] = any(any(value in rules.NULLS for value in row[3:4])
                                                for rows in target_days.values() for row in rows)
@@ -302,6 +358,9 @@ def proof_for_case(scope, proof):
         out.update(raw)
         out["official_target_before_release"] = bool(hi and hi<raw["official_publication_starts"])
         out["market_activity_and_provider_scope_inference"]="NONE"
+    elif proof["kind"]=="canada_policy":
+        out["statement"] = {k:v for k,v in raw.items() if k!="changes_in_observations"}
+        out["target_observation_changes"] = [r for r in raw["changes_in_observations"] if lo and hi and lo<=r["observation_day"]<=hi]
     else:
         out["statement"] = raw
     return out
@@ -382,6 +441,10 @@ def decisions(control, baseline, current, routes, stored, publishers, captures, 
     for item in captures["verified_captures"]:
         for case in item["case_ids"]:
             incremental[case].append(item)
+    archived_fx = defaultdict(list)
+    for item in captures.get("reused_p4_zar",[]):
+        for case in item["case_ids"]:
+            archived_fx[case].append(item)
     require(set(current)=={r["case_id"] for r in baseline} and len(current)==602,"P5_BRONZE_PARENT_SET_PRESERVED")
     for origin in baseline:
         ident = origin["case_id"]
@@ -404,6 +467,9 @@ def decisions(control, baseline, current, routes, stored, publishers, captures, 
             findings.append({"kind":"ACCEPTANCE_CAPTURE_SUBCLAIM","receipt_id":observation["receipt_id"],
                        "source":observation["source"],"stats":observation["stats_against_compatible_M27"],
                        "market":observation["target_market_values"],"full_parent_scope_complete":False})
+        for fx in archived_fx[ident]:
+            findings.append({"kind":"INDEPENDENT_P4_ZAR_ORIGINAL_READBACK","result":fx})
+            refs.add(rules.canonical(fx))
         if relevant := preserved.get("historical_contract"):
             if related or relevant.get("unchanged_native_event_date"):
                 findings.append({"kind":"ARCHIVED_SCOPE_SPECIFIC_EVIDENCE","claims":relevant})
@@ -476,9 +542,22 @@ def add_coverage(prior_rows, cases, checks):
                 if recomputed[label+"_denominator"]==0:
                     recomputed["acceptance"][check]={"state":"N/A","reason":"PROVEN_EMPTY_SCOPE"}
             all_parts[k]=recomputed
-        output.append(row|{"core_and_extended":all_parts,"p5_bronze_open_case_states":dict(local),
-                           "bronze_certificate_scope":"RECORDED_A_B_C_D_KEYS_AND_EXISTING_PARTITIONS",
-                           "full_historical_completion":"UNKNOWN"})
+        rebuilt = row|{"core_and_extended":all_parts,"p5_bronze_open_case_states":dict(local),
+                       "bronze_certificate_scope":"RECORDED_A_B_C_D_KEYS_AND_EXISTING_PARTITIONS",
+                       "full_historical_completion":"UNKNOWN"}
+        if ds==r125_sources.BI:
+            by_era = {k:bronze.keyset(v["A"]) for k,v in all_parts.items()}
+            actual = bronze.keyset([key for v in all_parts.values() for key in v["C"]])
+            targets = set().union(*by_era.values())
+            first,last = (1982,1),(2026,10)
+            monthly = {(f"{year:04d}-{month:02d}-01",) for year in range(first[0],last[0]+1) for month in range(1,13)
+                       if first<=(year,month)<=last}
+            if monthly==targets and monthly<=actual and any(p["scope"]=="CURRENT_NDC_REVISED_MONTHLY_FILE" for p in row["partitions"]):
+                rebuilt["p5_bronze_scoped_month_certificate"] = {"scope":"CURRENT_NDC_REVISED_MONTHLY_FILE",
+                    "first_month":"1982-01","last_month":"2026-10","publisher_months":len(monthly),
+                    "by_era":{k:len(v) for k,v in by_era.items()},"actual_matching_keys":len(monthly & actual),
+                    "publisher_key_coverage":"PASS","provider_full_denominator":"UNKNOWN","values":"UNKNOWN","PIT":"UNKNOWN"}
+        output.append(rebuilt)
     require(len(output)==len({row["dataset"] for row in output})==70,"P5_BRONZE_ALL_70_DATASETS")
     return output
 
@@ -510,16 +589,18 @@ def replay(control, state):
                                       io.read(control.drive,control.lock["empty_publishers"]),anchor,catalog)
     legacy_source=control.baseline_read("LEGACY_RECONCILIATION")
     require(len(legacy_source["additional"])==539,"P5_BRONZE_539_LEGACY_BASE")
-    legacy=adapter.map_history(legacy_source["additional"],anchor)
+    legacy=adapter.map_history(legacy_source["additional"],anchor,catalog)
     licensed=io.read(control.drive,control.lock["cbdas_inventory"])
     require(licensed["candidate_licensed_daily_originals"]==[],"P5_BRONZE_CBDAS_LICENSED_NEW_ORIGINAL_REVIEW")
     wide=archive_wide(control)
     receipts=paid_summary(control,state,catalog)
+    receipts["reused_p4_zar"]=archived_zar(control,set(receipts["existing_receipt_ids"]))
     after, case_facts, historic=decisions(control,anchor,current,routes,stored,proofs,receipts,wide,
                                         control.lock["cbdas_inventory"],catalog)
     coverage=add_coverage(control.previous_read("COVERAGE"),after,receipts)
     shared=[p for sub in proofs.values() for p in sub]
     plan=adapter.compile_case_actions(after,routes,shared,case_facts)
+    _,binding_checks=provider_plan(control,state)
     before={r["case_id"]:r for r in current}
     delta=[{"case_id":r["case_id"],"start_state":before[r["case_id"]]["state"],"finish_state":r["state"],
             "closed_before":before[r["case_id"]]["closed"],"closed_after":r["closed"],"after":case_facts[r["case_id"]]}
@@ -543,7 +624,7 @@ def replay(control, state):
             "archived_empty_classifications_reviewed":empties["reviewed_classifications"],
             "legacy_539":legacy["counts"],"wide_audit_daily_slots":wide["approved_daily_slots"],
             "wide_verified_readbacks_reused":wide["verified_long_table_originals"],
-            "B10_reused_verified":len(receipts["verified_captures"]),
+            "B10_reused_verified":len(receipts["verified_captures"]),"p4_zar_keys_reused":len(receipts["reused_p4_zar"]),
             "catalogue_total":receipts["count_union"],"dataset_total":len(coverage),
             "campaign_used":campaign.used(state),"remaining_budget":remaining(state),
             "repair_delta_use":{k:n-prior_used[k] for k,n in campaign.used(state).items()},
@@ -572,6 +653,7 @@ def replay(control, state):
             "TASK_MANIFEST":plan|{"eligible_network_tasks":[t["id"] for t in active],
                                   "provider_binding_status":"NO_NEW_ADMISSIBLE_PAID_PROOF_IN_THIS_BATCH" if not
                                       any(t["channel"]=="backer" for t in active) else "EXISTING_PERSISTENT_INTENT",
+                                  "native_binding_checks":binding_checks,
                                   "network_tasks":state["tasks"]},
             "SPEC_INPUT_EXECUTION_RECONCILIATION":input_report,"RECEIPT_UNION":receipts,
             "R122_EMPTY_CLASSIFICATION_REVIEW":empties,"LEGACY_539_MAPPING":legacy,"HISTORICAL_WIDE_AUDIT_REUSE":wide,
@@ -621,7 +703,8 @@ def execute(control):
     book.take(control.body_dir)
     before=campaign.used(book.state)
     base=control.baseline_read("CASE_DECISIONS")
-    book.write(campaign.register,public_plan(control,base))
+    future, _ = provider_plan(control,book.state)
+    book.write(campaign.register,[*public_plan(control,base),*future])
     def provider(task, attempt):
         require(not control.first(), "P5_BRONZE_FIRST_BATCH_PROVIDER_DENIED")
         return p5.backer(control,task,attempt,broker_workflow=adapter.WORKFLOW,entry_module="r125_p5_bronze")
@@ -693,7 +776,8 @@ def publish(control):
     expected=r125_current.pointer(predecessor,predecessor=control.predecessor,identity=identity,manifest=ref,
                                   audit=approval,terminal=terminal)
     marker={"task_id":TASK,"campaign_release":control.release_ref,"audit":approval,"identity":identity,
-            "spec_sha256":control.lock["spec"]["sha256"],"rules_sha256":rule_sha(),"policy":POLICY,"raw_entries":0}
+            "spec_sha256":control.lock["spec"]["sha256"],"rules_sha256":rule_sha(),"input_manifest":control.repair["input_manifest"],
+            "policy":POLICY,"raw_entries":0}
     old_engine_marker=predecessor["state"]["r125_p5"]|{
         "manifest":ref,"batch_folder_name":control.batch_folder_name,"previous_index":control.previous_index,
         "execution":payload["execution"],"identity":identity}

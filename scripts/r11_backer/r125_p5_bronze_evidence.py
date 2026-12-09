@@ -1,5 +1,7 @@
 """Source-specific Bronze evidence adapters and the fixed P5 case roster."""
+from calendar import monthrange
 from collections import Counter, defaultdict
+from decimal import Decimal, InvalidOperation
 from io import BytesIO, StringIO
 from zipfile import ZipFile
 import csv
@@ -21,6 +23,7 @@ WORKFLOW = "r12-5-p5-bronze-closure.yml"
 PARSERS = {"lending":"TWSE_T13SA710_V1", "fee":"TWSE_BFIF8U_NATIVE_MULTISET_V1",
            "stock":"TPEX_ISSUER_DATED_NATIVE_MONTH_V1", "tdcc":"TDCC_PUBLICATION_HISTORY_PDF_COLUMNS_V2",
            "interest":"FINMIND_DATED_POLICY_EVENT_CONTRACT_V1", "taifex":"TAIFEX_PUBLIC_PRODUCT_FLOOR_V1",
+           "canada_policy":"BOC_VALET_V39079_NATIVE_SERIES_V1",
            "weight":"B10_NATIVE_DUAL_SHA_V1", "fee_notes":"FINMIND_FEE_DATED_NOTICES_V1"}
 ROUTE_COUNTS = dict(zip((f"R{i:02}" for i in range(1,13)),(37,160,100,31,47,91,23,46,14,33,4,5),strict=True))
 TDCC_URL = "https://data.gov.tw/api/front/file/download?uuid=50c4fb19-c6d0-4d88-8304-dfdf7338b732"
@@ -113,6 +116,36 @@ def interest_contract(raw):
             "text":phrase[0],"daily_repetition_required":False,"supply_boundaries":"UNKNOWN"}
 
 
+def bank_of_canada(raw):
+    try:
+        packet = json.loads(raw)
+        series = packet["seriesDetail"]["V39079"]
+        if (series["label"]!="Target for the overnight rate (business daily)" or
+                series["metadata"]!={"unit":"Percent","frequency":"Business daily"}):
+            return None
+        previous = None
+        values = {}
+        changes = []
+        for row in packet["observations"]:
+            day, native = row["d"],row["V39079"]["v"]
+            value = Decimal(native) if native is not None else None
+            if not bronze.day(day) or (previous and previous[0]>=day) or (value is not None and not value.is_finite()):
+                return None
+            values[day] = native
+            if previous and previous[1] is not None and value is not None and previous[1]!=value:
+                changes.append({"observation_day":day,"previous_observation_day":previous[0],
+                                "old_value":str(previous[1]),"value":native})
+            previous = day,value
+    except (KeyError, TypeError, ValueError, InvalidOperation):
+        return None
+    if not values:
+        return None
+    return {"publisher":"Bank of Canada","tool":"OVERNIGHT_RATE_TARGET","series":"V39079","unit":"Percent",
+            "date_role":"OFFICIAL_BUSINESS_DAILY_OBSERVATION","observed_range":[min(values),max(values)],
+            "observations":len(values),"null_observations":sum(v is None for v in values.values()),
+            "changes_in_observations":changes,"is_provider_event_population":False}
+
+
 def snapshot_sources(originals, family, key):
     result = []
     for source, raw in originals.named(key):
@@ -122,9 +155,28 @@ def snapshot_sources(originals, family, key):
     return result
 
 
+def publisher_lending(raw, month):
+    if positive := prior.twse_lending(raw, month):
+        return positive
+    try:
+        doc = json.loads(raw)
+        params = doc["params"]
+        y, m = map(int,month.split("-"))
+        stamp = f"{y:04d}{m:02d}"
+        if (doc.get("stat")=="OK" and doc["fields"][:2]==["成交日期","證券代號名稱"] and doc["data"]==[] and
+                params["controller"]=="lending" and params["action"]=="t13sa710" and
+                params["startDate"]==stamp+"01" and params["endDate"]==stamp+f"{monthrange(y,m)[1]:02d}" and
+                "成交總筆數：0筆" in doc["notes"] and doc.get("total",0)==0 and not set(doc)&p4.PAGINATION):
+            return {"rows":0,"days":{},"month":month,"platform":"TWSE_T13SA710","explicit_publisher_zero":True,
+                    "semantic_role":"SECURITIES_LENDING_TRANSACTION_PUBLICATION"}
+    except (KeyError, TypeError, ValueError):
+        pass
+    return None
+
+
 def parse(family, key, raw):
     if family=="lending":
-        return prior.twse_lending(raw,key.removeprefix("TWSE-lending-")[:7])
+        return publisher_lending(raw,key.removeprefix("TWSE-lending-")[:7])
     if family=="fee":
         return p4.fee_month(raw,key.removeprefix("TWSE_BFIF8U_")[:7])
     if family=="stock":
@@ -137,6 +189,8 @@ def parse(family, key, raw):
         return tdcc_pdf(raw)
     if family=="interest":
         return interest_contract(raw)
+    if family=="canada_policy":
+        return bank_of_canada(raw)
     return None
 
 
@@ -219,33 +273,54 @@ def record_empty_review(raw, publisher, cases, catalog):
             "fresh_predicate_outcomes":dict(Counter(r["status"] for r in review)),"rows":review}
 
 
-def map_history(additional, cases):
+def map_history(additional, cases, catalog=None):
     direct = rules.canonical
     exact = evidence.historical_request_links([r["scope"] for r in cases])
     windows = defaultdict(list)
+    cohorts = defaultdict(list)
+    receipts = {r["request_id"]:r for group in (catalog or {}).values() for r in group}
     for r in cases:
         s = r["scope"]
         q = s["original_claim"].get("query")
         if q:
             windows[(s["dataset"],direct(q))].append(s["case_id"])
+        if s["entity"] and s["target_start"] and s["target_end"]:
+            cohorts[(s["dataset"],s["entity"])].append(s)
     out = []
     require(len(additional)==len({r["id"] for r in additional}),"P5_BRONZE_HISTORY_IDENTITIES")
     for r in additional:
         key = (r["dataset"],r.get("request_id"))
         matches = set()
         basis = None
+        rec = receipts.get(r.get("request_id"))
+        if rec and rec["query"]["dataset"]!=r["dataset"]:
+            rec = None
+        q = r.get("query_or_range")
+        if not isinstance(q,dict) and rec:
+            q = rec["query"]
+        review_links = []
         if key in exact:
             matches.add(exact[key])
             basis = "SAME_DATASET_AND_NATIVE_REQUEST_OR_TASK_ID"
-        if isinstance(q:=r.get("query_or_range"),dict):
+        if isinstance(q,dict):
             q = {k:v for k,v in q.items() if k in {"dataset","data_id","start_date","end_date"}}
             candidates = windows[(r["dataset"],direct(q))]
             if candidates:
                 matches.update(candidates)
                 basis = basis or "EXACT_NATIVE_QUERY_PARAMETERS"
+            first,last = q.get("start_date"),q.get("end_date")
+            if bronze.day(first) and bronze.day(last):
+                for s in cohorts[(r["dataset"],q.get("data_id"))]:
+                    start,end = max(first,s["target_start"]),min(last,s["target_end"])
+                    if end>=start:
+                        review_links.append({"case_id":s["case_id"],"window":[start,end],
+                                             "proof_needed":"VENUE_CONTRACT_AND_NATIVE_KEYS"})
         out.append(r|{"mapped_case_ids":sorted(matches),"matching_basis":basis,
+                       "related_scope_candidates":review_links,
+                       "indexed_capture":({k:rec[k] for k in ("receipt_id","query","row_count","files")} if rec else None),
                        "disposition":"LINK_TO_EXISTING_CASE" if len(matches)==1 else
-                           "AMBIGUOUS_EXISTING_CASE_SCOPE" if matches else "UNMAPPED_HISTORICAL_LEAD"})
+                           "AMBIGUOUS_EXISTING_CASE_SCOPE" if matches else "RELATED_SCOPE_NOT_DUPLICATE" if review_links
+                           else "ORIGINAL_INDEXED_REQUIRES_NATIVE_COMPARISON" if rec else "UNMAPPED_HISTORICAL_LEAD"})
     return {"legacy_items":len(out),"counts":dict(Counter(r["disposition"] for r in out)),"rows":out,
             "confirmed_additional_gap_count":0,"baseline_open_cases":591}
 
