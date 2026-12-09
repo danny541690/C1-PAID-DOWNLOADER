@@ -241,6 +241,8 @@ def reconcile_history(drive, refs, originals, scopes, approved_sets, catalog):
             leaves = [data.get("archive_readback", ()), data.get("run_history", ())]
         elif role == "DOWNLOAD_REPAIR":
             leaves = [data]
+        elif role == "CLOSURE_QUALITY":
+            leaves = [list(data["findings"].values())]
         elif isinstance(data, dict):
             leaves = [v for v in data.values() if isinstance(v, list)]
         else:

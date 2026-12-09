@@ -22,7 +22,8 @@ def partition(dataset, rows, source, contract, *, proof, release=None, rules_ref
     scope_known = bool(dates and all(isinstance(r.get("date"), str) and r["date"] in dates for r in rows) and
                        all(key in schema["fields"] for key in schema["native_key"]) and schema["native_key"])
     different_month = len({d[:7] for d in dates}) != 1
-    qualified = bool(g01 and scope_known and pinned_schema and not different_month and not proof.get("parser_conflict"))
+    qualified = bool(g01 and scope_known and pinned_schema and schema["unit"] not in (None,"UNKNOWN") and
+                     schema["null_semantics"] not in (None,"UNKNOWN") and not different_month and not proof.get("parser_conflict"))
     authorized = bool(release and release.get("authorization") == "D-006_RAW_R2_G02_SCOPE_RELEASE" and
                       release.get("raw_r2") == rules_ref and identity in release.get("partitions", []) and
                       release.get("approved_parser") == PARSER and release.get("destination_id"))
