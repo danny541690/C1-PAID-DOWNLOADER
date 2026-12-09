@@ -151,13 +151,19 @@ def actual_target_notes(scope, p4bundle, original_data, originals):
     prior = p4bundle["observation"]
     target = scope["target_start"]
     exact = []
-    for month in prior.get("official_month_slices", ()):
-        ref, raw = originals.get(month["source_id"])
-        result = p4.exact_tpex_month(raw, scope["entity"], month["month"])
-        if result and target and month["month"] == target[:7]:
-            exact.append({"original": ref, "target_month": month["month"], "official_count": result["rows"],
-                          "positive_count": result["positive_rows"], "official_keys": result["positive_dates"],
-                          "units": [result["volume_unit"], result["turnover_unit"]], "observed_saturdays": result["saturday_dates"]})
+    if scope["dataset"] == bronze.STOCK and scope["venue_platform"] == "TPEx" and scope["entity"] in {"5301","5302"}:
+        months = r125_p4_rules.overlapping_months(target,scope["target_end"])
+        for month in months:
+            records = originals.named("tpex_" + scope["entity"] + "_" + month.replace("-",""))
+            for ref, raw in records:
+                parsed = p4.exact_tpex_month(raw,scope["entity"],month)
+                if not parsed:
+                    continue
+                dates = [d for d in parsed["positive_dates"] if target <= d <= scope["target_end"]]
+                exact.append({"original":ref,"target_month":month,"official_count":parsed["rows"],
+                              "positive_count":len(dates),"official_keys":dates,"native_period":"TPEx_DATED_STOCK_MONTH",
+                              "units":[parsed["volume_unit"],parsed["turnover_unit"]],
+                              "observed_saturdays":parsed["saturday_dates"]})
     if scope["dataset"] == FEE and target:
         for item in prior.get("platform_months", ()):
             if item.get("month") != target[:7]:
@@ -224,6 +230,8 @@ def reconcile_history(drive, refs, originals, scopes, approved_sets, catalog):
                             issue(role, ref, row, label)
                         if row.get("code"):
                             counts["code:" + row["code"]] += 1
+                        if row.get("code") in {"OFFICIAL_COVERAGE_DIFFERS","OFFICIAL_ROW_COUNT_DIFFERS"}:
+                            issue(role,ref,row,"PUBLISHER_COVERAGE_DIFFERENCE_REQUIRES_NATIVE_KEY_REPLAY")
             scan[role] = {"reference": ref, "census": dict(counts)}
             continue
         data = document(drive, ref)

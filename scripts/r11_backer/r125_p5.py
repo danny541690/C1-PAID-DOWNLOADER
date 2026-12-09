@@ -432,10 +432,12 @@ def paid_evidence(control, state):
     return sorted(items, key=lambda v: v["task"]["id"])
 
 
-def historical_approved_coverage(control, prev, decisions, paid, contract_update):
+def historical_approved_coverage(prev, decisions, bundles, paid, contract_update):
     by_dataset = defaultdict(list)
     for row in decisions:
         by_dataset[row["scope"]["dataset"]].append(row)
+    tpex = {(day, b["target_scope"]["entity"]) for b in bundles.values() for proof in b["target_official"]
+            if proof.get("native_period") == "TPEx_DATED_STOCK_MONTH" for day in proof["official_keys"]}
     out = []
     for old in prev:
         ds = old["dataset"]
@@ -443,6 +445,10 @@ def historical_approved_coverage(control, prev, decisions, paid, contract_update
         slices = []
         for label, archive in old["core_and_extended"].items():
             a,b,c,d = (bronze.keyset(archive[key]) for key in "ABCD")
+            if ds == bronze.STOCK:
+                additions = {k for k in tpex if bronze.era_of(k) == label}
+                a.update(additions)
+                d.update(additions)
             for event in activities:
                 direct = {tuple(k) for k in event["keys"] if bronze.era_of(k) == label}
                 c.update(direct)
@@ -637,7 +643,7 @@ def replay(control, state):
     sources = {name: entry | {"rule_version": rules.RULES, "historical_edition_addendum": changes.get(name),
                               "source_contract_sha256": rules.canonical([entry,changes.get(name)])}
                for name,entry in reference.items()}
-    coverage = historical_approved_coverage(control, catalog, decisions, paid, changes)
+    coverage = historical_approved_coverage(catalog, decisions, bundles, paid, changes)
     history = evidence.reconcile_history(control.drive, control.inputs["legacy"], originals, control.scopes, approved, control.catalog)
     raw_plan = raw_candidates(control, sources, paid)
     statuses = Counter(r["state"] for r in decisions)
@@ -659,6 +665,10 @@ def replay(control, state):
               "state":dict(statuses),"by_lane":dict(Counter(r["lane"] for r in cohort if r["closed"])),
               "formal_new_closures":len(found),"open_m27_cohort":len(cohort)-len(found),
               "verdict_breakdown":dict(Counter(r.get("closure",r["state"]) for r in found)),
+              "dated_official_cases":sum(bool(b["target_official"]) for b in bundles.values()),
+              "new_official_extension_keys":sum(len(bronze.keyset(now["core_and_extended"][era]["D"]) -
+                bronze.keyset(before["core_and_extended"][era]["D"])) for now,before in zip(coverage,catalog,strict=True)
+                for era in now["core_and_extended"]),
               "newly_reopened":sum(r["before"]["closed"] and not r["closed"] for r in decisions),
               "original_readbacks":dict(Counter(v["state"] for v in captures.values())),
               "prior_official_objects_reused":len(originals.read_ids),"provider_receipt_catalog":history["immutable_download_receipts"],
