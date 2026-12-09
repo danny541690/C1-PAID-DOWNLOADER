@@ -1,0 +1,120 @@
+name: R12.5 P5 Evidence Campaign
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/r12-5-p5-evidence-campaign.yml]
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: r12-1-bounded-preflight
+  cancel-in-progress: false
+
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+  R125P5_CODE: 'e0bd6e09fb80daf8f338d56bf323115fb80b0659'
+  GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+  GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+  GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+
+jobs:
+  intake:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    outputs:
+      run_batch: ${{ steps.prepare.outputs.run_batch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.R125P5_CODE }}
+          persist-credentials: false
+      - name: Check pinned commit and durable queue
+        id: prepare
+        run: |
+          test "$(git rev-parse HEAD)" = "$R125P5_CODE"
+          python3 -m scripts.r11_backer.r125_p5 prepare
+
+  execute:
+    needs: intake
+    if: needs.intake.outputs.run_batch == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 37
+    outputs:
+      audit: ${{ steps.execute.outputs.audit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.R125P5_CODE }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Run incremental regression suite
+        run: |
+          python3 -m pip install --disable-pip-version-check pyarrow==22.0.0
+          python3 -m unittest discover -s tests -p 'test_r12*.py' -v
+      - name: Replay originals and dispatch only evidence-backed intents
+        id: execute
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FINMIND_BACKER_TOKEN: ${{ secrets.FINMIND_BACKER_TOKEN }}
+        run: python3 -m scripts.r11_backer.r125_p5 execute
+
+  verify:
+    needs: execute
+    if: needs.execute.outputs.audit == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.R125P5_CODE }}
+          persist-credentials: false
+      - name: Compare an independent source replay and read back Parquet samples
+        run: |
+          python3 -m pip install --disable-pip-version-check pyarrow==22.0.0
+          python3 -m scripts.r11_backer.r125_p5 audit
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      next_batch: ${{ steps.publish.outputs.next_batch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.R125P5_CODE }}
+          persist-credentials: false
+      - name: Commit one audited batch and its CURRENT pointer
+        id: publish
+        run: python3 -m scripts.r11_backer.r125_p5 publish
+
+  handover:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.R125P5_CODE }}
+          persist-credentials: false
+      - name: Write private H evidence without provider traffic
+        run: python3 -m scripts.r11_backer.r125_p5 handover
+
+  continue:
+    needs: publish
+    if: needs.publish.outputs.next_batch == 'true'
+    permissions:
+      actions: write
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Dispatch only when the persistent queue has due work
+        run: gh workflow run r12-5-p5-evidence-campaign.yml --repo "$GITHUB_REPOSITORY" --ref main
