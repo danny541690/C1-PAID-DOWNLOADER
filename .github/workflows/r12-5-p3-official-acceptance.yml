@@ -1,0 +1,74 @@
+name: R12.5 P3 Official Bronze Acceptance
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/r12-5-p3-official-acceptance.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: r12-1-bounded-preflight
+  cancel-in-progress: false
+
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+  R125P3_CODE: 'f2b9dd779f41254df7e7fee5c9d67535b548e9c5'
+  GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+  GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+  GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+
+jobs:
+  replay:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.R125P3_CODE }}
+          persist-credentials: false
+      - name: Verify pinned P3 implementation and regressions
+        run: |
+          test "$(git rev-parse HEAD)" = "$R125P3_CODE"
+          python3 -m unittest discover -s tests -p 'test_r12*.py' -v
+      - name: Replay existing originals and authoritative evidence with zero Backer HTTP
+        run: python3 -m scripts.r11_backer.r125_p3 replay
+
+  verify:
+    needs: replay
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.R125P3_CODE }}
+          persist-credentials: false
+      - name: Independently read source bytes, reconstruct keys and audit the sealed revision
+        run: python3 -m scripts.r11_backer.r125_p3 verify
+
+  reconcile_master:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.R125P3_CODE }}
+          persist-credentials: false
+      - name: Commit the one verified successor and publish the outer results index
+        run: python3 -m scripts.r11_backer.r125_p3 commit
+
+  handover:
+    needs: reconcile_master
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.R125P3_CODE }}
+          persist-credentials: false
+      - name: Append H handover to the private shared workspace
+        run: python3 -m scripts.r11_backer.r125_p3 handover
