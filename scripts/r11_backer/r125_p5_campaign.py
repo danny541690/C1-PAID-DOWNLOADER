@@ -2,13 +2,14 @@
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 import gzip
+import json
 from time import time
 from urllib.parse import urlsplit
 
 from . import r125_controller as io, r125_p4_public as public, r125_p5_rules as rules
 from .cross_run_ledger import DriveJournal
 from .drive_retry import map_context
-from .integration_pilot import digest
+from .integration_pilot import digest, encode
 from .quota import retry_deadline
 from .r122_intake import require
 from .test_archive import GitHub
@@ -60,9 +61,10 @@ def capacity(state, task):
 
 def register(state, tasks):
     for task in tasks:
-        new = {"task": task, "state": "READY", "attempt_ids": [], "due": 0}
-        saved = state["tasks"].setdefault(task["id"], new)
-        require(saved["task"] == task, "P5_TASK_ID_SAME_DIFFERENT_INTENT")
+        native = json.loads(encode(task))
+        new = {"task": native, "state": "READY", "attempt_ids": [], "due": 0}
+        saved = state["tasks"].setdefault(native["id"], new)
+        require(saved["task"] == native, "P5_TASK_ID_SAME_DIFFERENT_INTENT")
 
 
 def eligible(state, now, *, due_only=True):
@@ -204,6 +206,7 @@ class Campaign:
     def write(self, update, *args):
         edited = deepcopy(self.state)
         result = update(edited, *args)
+        edited = json.loads(encode(edited))
         if edited != self.state:
             winner = self.journal.append_and_load(self.record, edited)
             require(winner["state"] == edited, "P5_CAMPAIGN_LOST_CAS")

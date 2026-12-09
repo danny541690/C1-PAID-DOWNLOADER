@@ -170,6 +170,21 @@ class DurableCampaign(unittest.TestCase):
         with self.assertRaises(ValueError):
             campaign.settle(book,attempt["id"],claimant,fence,{"actual_http":1},171)
 
+    def test_compiled_tuple_contract_has_same_identity_after_durable_json_readback(self):
+        transport = object.__new__(campaign.Campaign)
+        transport.record = {"sequence":0,"state":campaign.initial({"id":"release"})}
+        class Journal:
+            def append_and_load(self,record,state):
+                return json.loads(json.dumps({"sequence":record["sequence"]+1,"state":state}))
+        transport.journal = Journal()
+        task = {"id":"weight","channel":"backer","query_hash":"weight-date",
+                "window":{"native_contract":{"key_fields":("date","type","stock_id")}}}
+        transport.write(campaign.register,[task])
+        transport.write(campaign.register,[task])
+        self.assertEqual(transport.record["sequence"],1)
+        self.assertEqual(transport.state["tasks"]["weight"]["task"]["window"]["native_contract"]["key_fields"],
+                         ["date","type","stock_id"])
+
     def test_saved_legacy_body_remains_charged_and_is_adopted_without_reissue(self):
         book = campaign.initial({"id":"release"})
         old = [77,1]
