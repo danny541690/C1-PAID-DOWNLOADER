@@ -180,10 +180,23 @@ def actual_target_notes(scope, p4bundle, original_data, originals):
     return exact
 
 
+def historical_request_links(scopes):
+    """M27 keeps prefixed case IDs while B09 stores their verified legacy identity."""
+    links = {}
+    for scope in scopes:
+        case_id = scope["case_id"]
+        native_id = case_id.partition("_")[2]
+        if native_id:
+            links[scope["dataset"],native_id] = case_id
+        if old_request := scope["original_claim"].get("request_id"):
+            links[scope["dataset"],old_request] = case_id
+    return links
+
+
 def reconcile_history(drive, refs, originals, scopes, approved_sets, catalog):
     """Index the historical ledgers at their recorded grain; keep unmatched follow-ups separate."""
     per_case = {s["case_id"]: s for s in scopes}
-    by_request = {s["original_claim"]["request_id"]: s["case_id"] for s in scopes if s["original_claim"].get("request_id")}
+    by_request = historical_request_links(scopes)
     downloads = {r["request_id"]: r for values in catalog.values() for r in values}
     scan = {}
     new = {}
@@ -194,8 +207,8 @@ def reconcile_history(drive, refs, originals, scopes, approved_sets, catalog):
         request = row.get("request_id") or row.get("task_id")
         if ds not in approved_sets:
             return False
-        case = row.get("case_id") or by_request.get(request)
-        if case in per_case:
+        case = row.get("case_id") or by_request.get((ds,request))
+        if case in per_case and per_case[case]["dataset"] == ds:
             known.add((case, role))
             return True
         key = rules.canonical([ds, request, row.get("query") or row.get("range"), reason, role if not request else None])
@@ -223,7 +236,7 @@ def reconcile_history(drive, refs, originals, scopes, approved_sets, catalog):
                     else:
                         # Payload differences and nulls are tracked, even when they do not establish missing keys.
                         req = row.get("request_id") or (row.get("finding") or {}).get("request_id")
-                        counts["matched_existing_case"] += req in by_request
+                        counts["matched_existing_case"] += (row.get("dataset"),req) in by_request
                         counts["accepted_receipt_joined"] += req in downloads
                         label = str(row.get("disposition") or row.get("state") or row.get("r122_classification") or "").upper()
                         if label in {"CONFIRMED_DOWNLOAD_GAP", "UNRESOLVED_CONTRACT_MAPPING", "RECEIPT_UNREADABLE"}:
@@ -254,7 +267,8 @@ def reconcile_history(drive, refs, originals, scopes, approved_sets, catalog):
             if role in {"B09", "BOUNDARIES"} and label and not str(label).startswith(("VERIFIED", "EXCLUDED")):
                 issue(role, ref, row, label)
         scan[role] = {"reference": ref, "rows": len(rows), "states": dict(state_counts)}
-    return {"ledger_census": scan, "immutable_download_receipts": len(downloads),
+    return {"ledger_census": scan, "legacy_link_rules":"DATASET_AND_EXACT_NATIVE_OR_PREFIXED_CASE_ID",
+            "immutable_download_receipts": len(downloads),
             "accepted_datasets": len(catalog), "case_link_count": len(known),
             "additional": list(new.values()), "official_originals_reused": len(originals.read_ids)}
 

@@ -92,6 +92,14 @@ class NativeProof(unittest.TestCase):
         self.assertEqual(rules.after_pit("2026-09-19","2026-09-20T18:00:00+08:00","release",
                                          "2026-09-20T00:00:00+08:00"),"FAIL")
 
+    def test_b09_legacy_native_identity_joins_only_the_same_dataset(self):
+        boundary = {"dataset":"IssuerData","case_id":"BOUNDARY_native","original_claim":{}}
+        case = {"dataset":"IssuerData","case_id":"EMPTY_older","original_claim":{"request_id":"old-query"}}
+        exact = evidence.historical_request_links([boundary,case])
+        self.assertEqual(exact.get(("IssuerData","native")),"BOUNDARY_native")
+        self.assertEqual(exact.get(("IssuerData","old-query")),"EMPTY_older")
+        self.assertNotIn(("AnotherDataset","native"),exact)
+
     def test_dated_weight_report_authorizes_a_query_shape_only(self):
         article = """<article>TaiwanStockMarketValueWeight 日頻（交易日）
         資料期間 2026-04-27 ～ 2026-12-02 單日、區間、指定代號查詢結果一致

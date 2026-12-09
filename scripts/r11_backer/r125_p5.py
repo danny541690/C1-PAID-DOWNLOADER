@@ -365,7 +365,8 @@ def activity(state):
 def needs_replay(control, book):
     published = book.state["published"]
     needs_weight = control.update.get("activate_weight_diagnostic") and not book.state.get("weight_diagnostic")
-    return (not published or needs_weight or published.get("activity_sha256") != activity(book.state) or
+    needs_identity_reconciliation = control.update.get("activate_legacy_cohort") and not book.state.get("legacy_cohort_reconciled")
+    return (not published or needs_weight or needs_identity_reconciliation or published.get("activity_sha256") != activity(book.state) or
             bool(campaign.eligible(book.state, int(time()))))
 
 
@@ -408,6 +409,10 @@ def execute(control):
                 campaign.register(state,[narrow])
             state["weight_diagnostic"] = narrow["id"] if narrow else "NO_NEW_EXACT_ELIGIBLE_QUERY"
         book.write(record_weight)
+    if control.update.get("activate_legacy_cohort") and not book.state.get("legacy_cohort_reconciled"):
+        require(control.predecessor == control.update.get("activation_master") and control.previous is not control.anchor,
+                "P5_COHORT_RECONCILIATION_REQUIRES_AUDITED_PREDECESSOR")
+        book.write(lambda state: state.update(legacy_cohort_reconciled="DATASET_AND_EXACT_NATIVE_OR_PREFIXED_CASE_ID"))
     book.process(control.body_dir, lambda task, intent: backer(control, task, intent))
     book.write(campaign.register, task_candidates(control, book.state))
     campaign_ref = book.ref()
