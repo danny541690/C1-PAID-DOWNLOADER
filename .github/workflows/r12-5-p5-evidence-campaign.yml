@@ -3,8 +3,6 @@ on:
   push:
     branches: [main]
     paths: [.github/workflows/r12-5-p5-evidence-campaign.yml]
-  schedule:
-    - cron: '7,22,37,52 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -23,7 +21,10 @@ env:
 
 jobs:
   intake:
-    if: github.ref == 'refs/heads/main'
+    # User instruction 2026-12-09: defer RAW. The current pinned pipeline mixes
+    # Bronze verification and isolated RAW writes; keep it paused until the
+    # BRONZE_ONLY correction is verified. Preserve M29 and existing receipts.
+    if: ${{ false }}
     runs-on: ubuntu-latest
     timeout-minutes: 18
     outputs:
