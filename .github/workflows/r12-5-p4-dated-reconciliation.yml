@@ -1,0 +1,123 @@
+name: R12.5 P4 Dated Official Evidence and Bronze Reconciliation
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/r12-5-p4-dated-reconciliation.yml
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: r12-1-bounded-preflight
+  cancel-in-progress: false
+
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+  R125P4_CODE: '96a864b02e504a6d03d4e9cebbdfe306f86d3491'
+  GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+  GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+  GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 34
+    outputs:
+      done: ${{ steps.prepare.outputs.done }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.R125P4_CODE }}
+          persist-credentials: false
+      - name: Check the pinned build and targeted regression suite
+        run: |
+          test "$(git rev-parse HEAD)" = "$R125P4_CODE"
+          python3 -m unittest discover -s tests -p 'test_r12*.py' -v
+      - name: Reverify dated originals, reconcile the 29 open scopes and seal the bounded query manifest
+        id: prepare
+        run: python3 -m scripts.r11_backer.r125_p4 prepare
+
+  verify_input:
+    needs: prepare
+    if: needs.prepare.outputs.done != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.R125P4_CODE }}
+          persist-credentials: false
+      - name: Independently admit exact officially named Backer requests
+        run: python3 -m scripts.r11_backer.r125_p4 verify_input
+
+  provider:
+    needs: verify_input
+    runs-on: ubuntu-latest
+    timeout-minutes: 27
+    outputs:
+      ready: ${{ steps.provider.outputs.ready }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.R125P4_CODE }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Run or resume the sealed dated tasks through shared B00 and B10
+        id: provider
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FINMIND_BACKER_TOKEN: ${{ secrets.FINMIND_BACKER_TOKEN }}
+        run: python3 -m scripts.r11_backer.r125_p4 provider
+
+  reconcile:
+    needs: provider
+    if: needs.provider.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.R125P4_CODE }}
+          persist-credentials: false
+      - name: Recompute evidence, cases, editions and core/extended coverage
+        run: python3 -m scripts.r11_backer.r125_p4 reconcile
+
+  verify_final:
+    needs: reconcile
+    runs-on: ubuntu-latest
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.R125P4_CODE }}
+          persist-credentials: false
+      - name: Independently read the original bytes and audit the one results revision
+        run: python3 -m scripts.r11_backer.r125_p4 verify_final
+
+  publish_current:
+    needs: verify_final
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.R125P4_CODE }}
+          persist-credentials: false
+      - name: Publish the audited Master and CURRENT through one reserved successor
+        run: python3 -m scripts.r11_backer.r125_p4 commit
+
+  handover:
+    needs: publish_current
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.R125P4_CODE }}
+          persist-credentials: false
+      - name: Append private P4 handover
+        run: python3 -m scripts.r11_backer.r125_p4 handover
