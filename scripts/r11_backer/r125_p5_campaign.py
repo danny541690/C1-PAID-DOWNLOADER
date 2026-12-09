@@ -63,12 +63,16 @@ def register(state, tasks):
     for task in tasks:
         native = json.loads(encode(task))
         new = {"task": native, "state": "READY", "attempt_ids": [], "due": 0}
-        saved = state["tasks"].setdefault(native["id"], new)
-        require(saved["task"] == native, "P5_TASK_ID_SAME_DIFFERENT_INTENT")
+        saved = state["tasks"].setdefault(native["id"], new)["task"]
+        require({k:v for k,v in saved.items() if k!="case_ids"} ==
+                {k:v for k,v in native.items() if k!="case_ids"}, "P5_TASK_ID_SAME_DIFFERENT_INTENT")
+        if "case_ids" in saved or "case_ids" in native:
+            saved["case_ids"] = sorted(set(saved.get("case_ids", ())) | set(native.get("case_ids", ())))
 
 
-def eligible(state, now, *, due_only=True):
+def eligible(state, now, *, due_only=True, allow_backer=True):
     return [r["task"] for r in state["tasks"].values() if
+            (allow_backer or r["task"]["channel"]!="backer") and
             ((r["state"] in {"READY", "RETRY"} and capacity(state, r["task"])) or r["state"] == "BACKER_RECONCILE") and
             (not due_only or r["due"] <= now)]
 
@@ -264,11 +268,11 @@ class Campaign:
             return acquire(state, self.worker, now, previous_terminal=terminal)
         self.fence = self.write(start)
 
-    def process(self, body_folder, backer):
+    def process(self, body_folder, backer, *, allow_backer=True):
         seen = set()
         while len(seen) < BATCH and time() + 30 < self.deadline:
             now = int(time())
-            pending = [t for t in eligible(self.state, now) if t["id"] not in seen]
+            pending = [t for t in eligible(self.state, now, allow_backer=allow_backer) if t["id"] not in seen]
             batch = wave(pending, BATCH - len(seen))
             if not batch:
                 break

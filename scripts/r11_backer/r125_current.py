@@ -40,6 +40,11 @@ def resolve(drive, master_journal):
     require(audit["identity"]==p["identity"]==manifest["identity"]==current["state"]["terminal_fact"]["identity"] and
             audit["payload"]["manifest"]==p["manifest"] and audit["payload"]["pass"] is True and
             p["remaining"]==current["state"]["terminal_fact"]["remaining"],"R125_CURRENT_UNAUDITED_POINTER")
+    if mark := current["state"].get("r125_bronze_repair"):
+        require(mark["identity"]==p["identity"] and mark["audit"]==p["independent_audit"] and
+                mark["task_id"]==manifest["payload"]["task_id"] and
+                all(x["policy"]=="BRONZE_ONLY" and x["raw_entries"]==0 for x in (mark,audit["payload"],manifest["payload"])),
+                "R125_CURRENT_BRONZE_SCOPE_OR_AUDIT_MISMATCH")
     return current,p
 
 

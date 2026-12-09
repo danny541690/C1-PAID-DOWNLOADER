@@ -1,5 +1,6 @@
 """RAW-R2 partition handoff and independently verifiable row-conserving sample."""
 from io import BytesIO
+import os
 
 from . import r125_p5_rules as rules
 from .integration_pilot import digest, encode
@@ -8,7 +9,13 @@ from .r122_intake import require
 PARSER = "P5_NATIVE_JSON_LINEAGE_V1"
 
 
+def require_raw_scope():
+    if os.environ.get("R125_EXECUTION_POLICY") == "BRONZE_ONLY":
+        raise PermissionError("P5_BRONZE_ONLY_RAW_ENTRY_DENIED")
+
+
 def partition(dataset, rows, source, contract, *, proof, release=None, rules_ref=None):
+    require_raw_scope()
     dates = sorted({row.get("date") for row in rows if isinstance(row.get("date"), str)})
     edition = source.get("edition")
     commitments = [{"file_id": p["file_id"], "raw_sha256": p["raw_sha"], "packed_sha256": p["packed_sha"]}
@@ -45,6 +52,7 @@ def partition(dataset, rows, source, contract, *, proof, release=None, rules_ref
 
 
 def parquet(part, pages, *, isolated=False):
+    require_raw_scope()
     import pyarrow as pa
     import pyarrow.parquet as pq
 

@@ -1,7 +1,7 @@
 """P5 case scopes, native evidence predicates and contract-driven repair admission."""
 from bisect import bisect_left
 from calendar import monthrange
-from collections import Counter
+from collections import Counter, defaultdict
 import csv
 from datetime import date, timedelta
 from io import StringIO
@@ -131,61 +131,152 @@ def tagged_key(row, fields):
     return tuple(encode(row[k]).decode("utf-8") for k in fields) if fields and all(k in row for k in fields) else ()
 
 
+ECONOMIC_DIMENSIONS = {
+    "InterestRate": ("central_bank", "policy_tool", "series", "date_role"),
+    bronze.FX: ("currency", "quote_kind", "publisher", "date_role"),
+    "GovernmentBondsYield": ("publisher", "series", "date_role"),
+    "CrudeOilPrices": ("publisher", "series", "date_role"),
+    "TaiwanBusinessIndicator": ("publisher", "series", "date_role"),
+}
+
+
+def typed_scope(scope):
+    """Use explicit source-specific resolutions without changing the requested parent scope."""
+    identity = scope_identity(scope)
+    values = {"entity": identity[1], "venue": identity[2]} | scope.get("resolved_dimensions", {})
+    needed = ECONOMIC_DIMENSIONS.get(identity[0])
+    if needed is None:
+        needed = ("venue", "entity") if identity[1] is not None else ("venue",)
+        if identity[0].startswith(("TaiwanFutures", "TaiwanOption")) and "product" in values:
+            needed += ("product",)
+    dimensions = {n: values.get(n) for n in needed}
+    status = {n: "UNKNOWN" if v in (None, "", "UNKNOWN") else
+              ("NOT_APPLICABLE" if v == "NOT_APPLICABLE" else "KNOWN") for n,v in dimensions.items()}
+    return {"dataset": identity[0], "start": identity[3], "end": identity[4], "frequency": identity[5],
+            "dimensions": dimensions, "dimension_status": status, "edition": values.get("edition")}
+
+
+def certificate_scope(scope, certificate):
+    value = certificate.get("scope")
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, (list, tuple)) and len(value) == 6:
+        dataset, entity, venue, first, last, frequency = value
+        return typed_scope({"dataset":dataset,"entity":entity,"venue_platform":venue,"target_start":first,
+                            "target_end":last,"frequency":frequency})
+    return {}
+
+
+def compatible_scope(target, candidate, *, overlap=False):
+    if (target["dataset"]!=candidate.get("dataset") or target["frequency"]!=candidate.get("frequency") or
+            not all(bronze.day(v) for v in (target["start"],target["end"],candidate.get("start"),candidate.get("end")))):
+        return False
+    if target["start"]>target["end"] or candidate["start"]>candidate["end"]:
+        return False
+    if target.get("edition") is not None and target["edition"]!=candidate.get("edition"):
+        return False
+    source_dims = candidate.get("dimensions", {})
+    if any(value in (None,"","UNKNOWN","NOT_APPLICABLE") or source_dims.get(name)!=value
+           for name,value in target["dimensions"].items()):
+        return False
+    if overlap:
+        return max(target["start"],candidate["start"])<=min(target["end"],candidate["end"])
+    return candidate["start"]<=target["start"]<=target["end"]<=candidate["end"]
+
+
 def same_scope(scope, certificate):
-    return ((venue := scope["venue_platform"]) is not None and venue != "UNKNOWN" and
-            bronze.day(scope["target_start"]) and bronze.day(scope["target_end"]) and
-            certificate["scope"] == scope_identity(scope) and certificate.get("complete_for_scope") is True)
+    return certificate.get("complete_for_scope") is True and compatible_scope(typed_scope(scope),certificate_scope(scope,certificate))
+
+
+def physical_capture(capture):
+    source = capture["original"]
+    if isinstance(source, dict):
+        if identity := source.get("receipt_id"):
+            return identity
+        if file := source.get("file_id"):
+            return canonical([file, source.get("raw_sha256")])
+    return canonical(source)
+
+
+def decision_detail(scope, certificates, observations):
+    """Keep all source editions and use positive intersections to refute scoped negatives."""
+    target = typed_scope(scope)
+    proofs = defaultdict(list)
+    matched_observations = defaultdict(list)
+    intersecting = []
+    for proof in certificates:
+        if proof.get("original") and compatible_scope(target,certificate_scope(scope,proof),overlap=True):
+            if same_scope(scope,proof):
+                proofs[proof["role"]].append(proof)
+            if proof.get("conflict"):
+                intersecting.append(proof)
+    for observation in observations:
+        if observation.get("original") and compatible_scope(target,certificate_scope(scope,observation),overlap=True):
+            intersecting.append(observation)
+            if same_scope(scope,observation):
+                matched_observations[observation["role"]].append(observation)
+    facts = [x for v in proofs.values() for x in v] + intersecting
+    def result(status, **other):
+        return {"predicate":status,"all_evidence":[p["original"] for p in facts],**other}
+    if any(x.get("conflict") for x in facts):
+        return result("CONFLICT", reason="SCOPED_EXPLICIT_CONTRADICTION")
+    expected_sets = {canonical([x.get("fields"),sorted(x.get("keys", [])),x.get("rows")]) for x in proofs["provider_expected"]
+                     if x.get("provider_population_proven") is True}
+    if len(expected_sets)>1:
+        return result("CONFLICT", reason="COMPETING_COMPLETE_PROVIDER_POPULATIONS")
+    provider_positive = [p for p in intersecting if p.get("rows") and
+                         (p["role"].startswith("backer_") or p["role"] in {"provider_positive","provider_expected"})]
+    official_positive = [p for p in intersecting if p.get("rows") and p["role"] in {"official_positive","publisher_positive"}]
+    native_expectation = any(p.get("keys") for p in proofs["provider_expected"])
+    limit = any(p.get("bounded_explicit_negative") for p in proofs["provider_limit"])
+    no_data = any(p.get("published_complete_native_zero") for p in proofs["complete_authoritative_no_data"])
+    if (limit and (provider_positive or native_expectation)) or (no_data and (provider_positive or official_positive or native_expectation)):
+        return result("CONFLICT", reason="POSITIVE_OBSERVATION_INTERSECTS_NEGATIVE_CLAIM")
+    for reason, roles in REQUIRED.items():
+        if reason in {"SOURCE_LIMIT","NO_DATA"}:
+            if scope.get("allow_source_limit",True) is not True and reason=="SOURCE_LIMIT":
+                continue
+            if reason=="SOURCE_LIMIT":
+                valid = [(a,b) for a in proofs[roles[0]] for b in proofs[roles[1]]
+                         if a.get("bounded_explicit_negative") and b.get("bounded_explicit_negative") and
+                         a.get("upstream") and b.get("upstream") and a["upstream"]!=b["upstream"]]
+            else:
+                valid = [(a,b) for a in proofs[roles[0]] for b in proofs[roles[1]]
+                         if a.get("published_complete_native_zero") and b.get("bounded_explicit_negative")]
+            if valid:
+                return result("SATISFIED", state="LIMITATION_DOCUMENTED" if reason=="SOURCE_LIMIT" else "REASONABLE_NO_DATA",
+                              closure=reason,closed=True,evidence=[p["original"] for pair in valid for p in pair],
+                              denominator="N/A" if reason=="NO_DATA" else "UNKNOWN")
+            continue
+        candidates = {physical_capture(x):x for x in matched_observations[roles[-1]]}
+        if not candidates:
+            continue
+        rows = [row for capture in candidates.values() for row in capture["rows"]]
+        for expected in proofs["provider_expected"]:
+            keys = Counter(tuple(k) for k in expected.get("keys", []))
+            if not keys or expected.get("provider_population_proven") is not True:
+                continue
+            if Counter(tagged_key(r,expected["fields"]) for r in rows)!=keys:
+                continue
+            if "rows" in expected and multiset(expected["rows"])!=multiset(rows):
+                continue
+            facts_used = [expected]
+            if reason=="NATIVE_NULL":
+                native_null = [x for x in proofs["native_null_rule"] if x.get("column") and
+                               all(x["column"] in r and r[x["column"]] in NULLS and r[x["column"]]==x["token"] for r in rows)]
+                if not native_null:
+                    continue
+                facts_used.extend(native_null)
+            elif expected.get("requires_native_null_proof"):
+                continue
+            return result("SATISFIED", state="VERIFIED_CLOSED",closure=reason,closed=True,
+                          evidence=[p["original"] for p in [*facts_used,*candidates.values()]],denominator=sum(keys.values()))
+    return result("INSUFFICIENT",reason="WHOLE_PARENT_PREDICATES_AWAIT_EVIDENCE")
 
 
 def decide(scope, certificates, observations):
-    """The caller independently builds these records from sealed, typed originals."""
-    proofs = {x["role"]: x for x in certificates if same_scope(scope, x) and x.get("original")}
-    matching = [x for x in observations if same_scope(scope, x) and x.get("original")]
-    if any(x.get("conflict") for x in [*proofs.values(), *matching]):
-        return None
-    for reason, roles in REQUIRED.items():
-        if not set(roles) <= (set(proofs) | {x["role"] for x in matching}):
-            continue
-        if reason in {"SOURCE_LIMIT", "NO_DATA"}:
-            if any(x.get("rows") for x in matching) or proofs.get("provider_expected", {}).get("keys"):
-                continue
-            def authority(role):
-                return proofs[role].get("upstream")
-            if reason == "SOURCE_LIMIT":
-                if (not proofs["provider_limit"].get("bounded_explicit_negative") or
-                        not proofs["independent_boundary"].get("bounded_explicit_negative") or
-                        not authority(roles[0]) or authority(roles[0]) == authority(roles[1])):
-                    continue
-            elif not (proofs["complete_authoritative_no_data"].get("published_complete_native_zero") and
-                      proofs["provider_no_data_rule"].get("bounded_explicit_negative")):
-                continue
-            return {"state": "LIMITATION_DOCUMENTED" if reason == "SOURCE_LIMIT" else "REASONABLE_NO_DATA",
-                    "closure": reason, "closed": True, "evidence": [proofs[r]["original"] for r in roles],
-                    "denominator": "N/A" if reason == "NO_DATA" else "UNKNOWN"}
-        expected = proofs["provider_expected"]
-        required_keys = Counter(tuple(k) for k in expected.get("keys", []))
-        if not required_keys or expected.get("provider_population_proven") is not True:
-            continue
-        candidates = [x for x in matching if x["role"] == roles[-1]]
-        if not candidates or any(not x.get("original") for x in candidates):
-            continue
-        rows = [row for capture in candidates for row in capture["rows"]]
-        fields = expected["fields"]
-        if Counter(tagged_key(r, fields) for r in rows) != required_keys:
-            continue
-        if "rows" in expected and multiset(expected["rows"]) != multiset(rows):
-            continue
-        if reason == "NATIVE_NULL":
-            null_rule = proofs["native_null_rule"]
-            column = null_rule.get("column")
-            if not (column and all(column in r and r[column] in NULLS and r[column] == null_rule["token"] for r in rows)):
-                continue
-        elif expected.get("requires_native_null_proof"):
-            continue
-        return {"state": "VERIFIED_CLOSED", "closure": reason, "closed": True,
-                "evidence": [proofs[r]["original"] for r in roles if r in proofs] + [c["original"] for c in candidates],
-                "denominator": sum(required_keys.values())}
-    return None
+    result = decision_detail(scope,certificates,observations)
+    return result if result["predicate"]=="SATISFIED" else None
 
 
 def recipe_for(params, recipes, modes=None):
@@ -243,7 +334,7 @@ def admit(kind, scope, params, proof, recipes, *, known, capture_at=None):
                 known.get("capture_day") and proof["published_at"] > known["capture_day"] and
                 proof.get("revision_applies_to_keys") is True, "P5_UNPROVEN_PUBLICATION_REFRESH")
         edition = canonical([proof["published_at"], proof["original"], params, keys])
-    evidence = {"p5_proof": proof["original"], "p5_case": scope["case_id"]}
+    evidence = {"p5_proof": proof["original"]}
     if edition:
         evidence["p4_published_revision"] = edition
     if recipe["mode"] == "SNAPSHOT":
@@ -256,7 +347,7 @@ def admit(kind, scope, params, proof, recipes, *, known, capture_at=None):
         completeness={"method": "deferred_source_reconciliation", "verifier": "OFFICIAL_EXPECTED_KEYS",
                       "native_universe": "FULL_RESPONSE_SCOPE"}, publication_revision=edition)
     bulk_manifest.check_window(item)
-    return {"id": canonical([RULES, kind, scope_identity(scope), item["request_id"], proof["original"]]),
+    return {"id": canonical([RULES, kind, item["request_id"], proof["original"]]),
             "kind": kind, "query_hash": query, "host": "api.finmindtrade.com", "channel": "backer",
             "case_ids": [scope["case_id"]], "keys": keys, "edition": edition, "proof": proof, "window": item}
 

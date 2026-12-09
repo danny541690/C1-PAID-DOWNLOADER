@@ -1,0 +1,107 @@
+name: R12.5 P5 Bronze Evidence Closure
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: r12-1-bounded-preflight
+  cancel-in-progress: false
+
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+  R125_EXECUTION_POLICY: BRONZE_ONLY
+  R125P5_CODE: 'BRONZE_BUILD_PIN'
+  GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+  GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+  GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+
+jobs:
+  bronze_intake:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    outputs:
+      run_batch: ${{ steps.prepare.outputs.run_batch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.R125P5_CODE }}
+          persist-credentials: false
+      - id: prepare
+        name: Verify source lock, current Master and existing campaign
+        run: |
+          test "$(git rev-parse HEAD)" = "$R125P5_CODE"
+          python3 -m scripts.r11_backer.r125_p5_bronze prepare
+
+  bronze_execute:
+    if: needs.bronze_intake.outputs.run_batch == 'true'
+    needs: bronze_intake
+    runs-on: ubuntu-latest
+    timeout-minutes: 37
+    outputs:
+      audit: ${{ steps.execute.outputs.audit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.R125P5_CODE }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Run the scoped Bronze regression suite
+        run: python3 -m unittest discover -s tests -p 'test_r125_p5_bronze.py' -v
+      - name: Ensure the public source PDF parser is available
+        run: |
+          command -v pdftotext || (sudo apt-get update -qq && sudo apt-get install -y -qq poppler-utils)
+      - id: execute
+        name: Resume the existing campaign and replay Bronze evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FINMIND_BACKER_TOKEN: ${{ secrets.FINMIND_BACKER_TOKEN }}
+        run: python3 -m scripts.r11_backer.r125_p5_bronze execute
+
+  bronze_verify:
+    if: needs.bronze_execute.outputs.audit == 'true'
+    needs: bronze_execute
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.R125P5_CODE }}
+          persist-credentials: false
+      - name: Ensure the public source PDF parser is available
+        run: |
+          command -v pdftotext || (sudo apt-get update -qq && sudo apt-get install -y -qq poppler-utils)
+      - name: Independently recompute evidence from the saved originals
+        run: python3 -m scripts.r11_backer.r125_p5_bronze verify
+
+  bronze_publish:
+    needs: bronze_verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    outputs:
+      next_batch: ${{ steps.publish.outputs.next_batch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.R125P5_CODE }}
+          persist-credentials: false
+      - id: publish
+        name: Publish the independently audited Master and CURRENT
+        run: python3 -m scripts.r11_backer.r125_p5_bronze publish
+
+  bronze_handover:
+    if: always() && needs.bronze_intake.outputs.run_batch == 'true'
+    needs: [bronze_intake, bronze_execute, bronze_verify, bronze_publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.R125P5_CODE }}
+          persist-credentials: false
+      - name: Record private H evidence with the actual job conclusions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -m scripts.r11_backer.r125_p5_bronze handover

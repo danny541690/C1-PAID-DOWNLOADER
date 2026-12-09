@@ -142,6 +142,49 @@ def sibling_candidates(scope, actual_days):
             "left": rules.neighbors(start, kind, actual_days), "right": rules.neighbors(end, kind, actual_days)}
 
 
+
+def compatible_captures(catalog, params, fields, *, selectors=None, contract_versions=None):
+    """Consider compatible exact-day and wider captures, then select actual native scope."""
+    dataset, first, last = params["dataset"], params.get("start_date"), params.get("end_date")
+    query_entity = params.get("data_id")
+    for entry in catalog.get(dataset, ()):
+        if not entry["row_count"]:
+            continue
+        if contract_versions and entry.get("contract_version") not in contract_versions:
+            continue
+        source = entry["query"]
+        if source.get("data_id") is not None and query_entity is not None and source["data_id"]!=query_entity:
+            continue
+        if query_entity is not None and source.get("data_id") is None and not selectors:
+            continue  # The caller must provide a native identity predicate for a broad response.
+        if not fields:
+            continue
+        lo = entry.get("actual_start") or source.get("start_date")
+        hi = entry.get("actual_end") or source.get("end_date") or lo
+        if first and last and (not lo or not hi or hi<first or lo>last):
+            continue
+        yield entry
+
+
+def capture_keys(rows, params, fields, *, selectors=None, date_field="date"):
+    lo, hi = params.get("start_date"), params.get("end_date")
+    native = rules.selected_rows(rows, selectors or {})
+    return {tuple(row[k] for k in fields) for row in native if all(k in row and row[k] is not None for k in fields)
+            and (not (lo and hi) or bronze.day(row.get(date_field)) and lo<=row[date_field]<=hi)}
+
+
+def incremental_key_counts(native_rows, fields, compatible_existing, *, null_fields=(), revised=()):
+    """Measure physical rows, distinct keys, exact difference and explicit revisions separately."""
+    seen = Counter(tuple(row[k] for k in fields) for row in native_rows if all(k in row and row[k] is not None for k in fields))
+    old = set(map(tuple, compatible_existing))
+    keys = set(seen)
+    revisions = set(map(tuple, revised))
+    return {"response_rows":len(native_rows),"unique_native_keys":len(keys),"net_new_keys":len(keys-old),
+            "keys_already_captured":len(keys & old),"native_row_multiplicity":sum(seen.values())-len(keys),
+            "same_key_revisions":len(keys & old & revisions),
+            "native_null_rows":sum(any(k in row and row[k] in rules.NULLS for k in null_fields) for row in native_rows),
+            "net_keys":sorted(keys-old),"repeat_keys":sorted(keys & old)}
+
 def read_receipts(catalog, ids):
     return {row["receipt_id"]: row for group in catalog.values() for row in group if row["receipt_id"] in ids}
 

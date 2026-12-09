@@ -237,7 +237,7 @@ def task_candidates(control, state):
         params = binding["parameters"]
         source_ref = binding["official_ref"]
         data = evidence.public_native(io.exact_bytes(control.drive, source_ref), binding["schema"], binding["observed_date"])
-        if data is None or not data["native"]:
+        if data is None:
             continue
         selectors = binding["selectors"]
         require(selectors and set(selectors) == set(binding["schema"]["scope_columns"]) and
@@ -245,15 +245,19 @@ def task_candidates(control, state):
         target_rows = rules.selected_rows(data["native"], selectors)
         fields = binding["schema"]["native_key"]
         keys = sorted({tuple(r[k] for k in fields) for r in target_rows if all(k in r for k in fields)})
-        if not keys:
+        if not keys and binding["kind"]!="VERIFY_PROVIDER_WINDOW":
             continue
         query = rules.canonical(["FinMind/v4/data", params])
         known_keys = set()
         previous = None
-        for row in control.catalog[scope["dataset"]]:
-            if row["query"] == params and row["row_count"]:
-                capture, native = evidence.claim_capture(control.drive, row)
-                known_keys.update(tuple(r[k] for k in fields) for r in native if all(k in r for k in fields))
+        native_selectors = binding.get("native_selectors")
+        for row in evidence.compatible_captures(control.catalog,params,fields,selectors=native_selectors,
+                 contract_versions=binding.get("compatible_native_contract_versions")):
+            capture, native = evidence.claim_capture(control.drive, row)
+            observed = evidence.capture_keys(native,params,fields,selectors=native_selectors,
+                                              date_field=binding.get("date_field","date"))
+            known_keys.update(observed)
+            if observed and (previous is None or row["query"]==params):
                 previous = capture
         kind = binding["kind"]
         if kind == "REPAIR_CONFIRMED_KEY" and not set(keys)-known_keys:
@@ -329,10 +333,10 @@ class Provider(r123_runtime.Runtime):
         return keys
 
 
-def backer(control, task, attempt):
+def backer(control, task, attempt, *, broker_workflow=rules.WORKFLOW, entry_module="r125_p5"):
     if control.runtime is None:
         try:
-            r123_runtime.check_provider_isolation(control.info["run"], broker_workflow=rules.WORKFLOW, entry_module="r125_p5")
+            r123_runtime.check_provider_isolation(control.info["run"], broker_workflow=broker_workflow, entry_module=entry_module)
         except ValueError as exc:
             return {"state":"BLOCKED_ACCOUNT_ISOLATION","cause":str(exc),"actual_http":0,"uncertain_attempts":0,
                     "dispatch_intent":attempt["id"]}
@@ -389,6 +393,7 @@ def prepare(control):
 
 
 def execute(control):
+    raw.require_raw_scope()
     if control.saved(FINAL):
         output(audit="true")
         return
@@ -703,6 +708,7 @@ def evaluate_cases(control, packages, originals, captures, facts, paid, response
 
 
 def raw_candidates(control, contracts, paid):
+    raw.require_raw_scope()
     events = evidence.document(control.drive, control.m27["payload"]["artifacts"]["REVISION_EVENTS"]["ref"])["payload"]
     event_ids = {x["receipt_id"]: x for x in events if x.get("receipt_id")}
     index = evidence.read_receipts(control.catalog, set(event_ids))
@@ -732,6 +738,7 @@ def raw_candidates(control, contracts, paid):
 
 
 def replay(control, state):
+    raw.require_raw_scope()
     originals = evidence.Originals(control.drive, control.roster["verified_originals"])
     packages = control.roster["cases"]
     captures = reverify_receipts(control, packages)
@@ -835,6 +842,7 @@ def sealed_results(control):
 
 
 def raw_roundtrip(control, plan):
+    raw.require_raw_scope()
     if not plan["partitions"]:
         return []
     # Real source round-trip in the private P5 test area. A prior verified G02 release
@@ -858,6 +866,7 @@ def raw_roundtrip(control, plan):
 
 
 def audit(control):
+    raw.require_raw_scope()
     if control.saved(AUDIT):
         return
     manifest, identity, payload = sealed_results(control)
@@ -887,9 +896,9 @@ def audit(control):
 
 def result_index(control, pointer, latest, payload, predecessor_index, *, folder=None):
     identity = pointer["identity"]
-    result = {"task_id":rules.TASK,"CURRENT":pointer,"master":latest,"manifest":pointer["manifest"],
+    result = {"task_id":payload.get("task_id",rules.TASK),"CURRENT":pointer,"master":latest,"manifest":pointer["manifest"],
               "audit":pointer["independent_audit"],"previous_index":predecessor_index,"outputs":payload["outputs"],
-              "report":payload["report"],"execution":payload["execution"],"rules_version":rules.RULES}
+              "report":payload["report"],"execution":payload["execution"],"rules_version":identity["rules_version"]}
     ref = control.save("P5_RESULTS_INDEX.json",bronze.identity_item(identity,result),folder=folder)
     control.save("CURRENT.json",bronze.identity_item(identity,{"CURRENT":pointer,"master":latest,"index":ref,
         "authoritative_reader":"python3 -m scripts.r11_backer.r125_current --require-current"}),folder=folder)
@@ -897,6 +906,7 @@ def result_index(control, pointer, latest, payload, predecessor_index, *, folder
 
 
 def publish(control):
+    raw.require_raw_scope()
     manifest, identity, payload = sealed_results(control)
     approval = control.saved(AUDIT)
     audited = io.read(control.drive,approval)
@@ -940,6 +950,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("stage", choices=("prepare", "execute", "audit", "publish", "handover"))
     stage = parser.parse_args().stage
+    raw.require_raw_scope()
     with recovery_policy():
         control = Control(Drive(token()))
         globals()[stage](control)

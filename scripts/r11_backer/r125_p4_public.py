@@ -20,7 +20,7 @@ HOSTS={
     "www.taifex.com.tw":"TAIFEX","taifex.com.tw":"TAIFEX","www.twse.com.tw":"TWSE",
     "twse-regulation.twse.com.tw":"TWSE","www.tpex.org.tw":"TPEx","eshop.tpex.org.tw":"TPEx",
     "finmind.github.io":"FinMind Backer","rate.bot.com.tw":"Bank of Taiwan",
-    "mops.twse.com.tw":"MOPS","www.tdcc.com.tw":"TDCC","index.ndc.gov.tw":"NDC",
+    "mops.twse.com.tw":"MOPS","www.tdcc.com.tw":"TDCC","data.gov.tw":"TDCC","index.ndc.gov.tw":"NDC",
     "www.eia.gov":"EIA","home.treasury.gov":"US_TREASURY","data.bis.org":"BIS",
 }
 LIMIT=300
