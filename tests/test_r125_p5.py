@@ -1,5 +1,6 @@
 import json
 import unittest
+from unittest.mock import patch
 
 from scripts.r11_backer import r125_p5_campaign as campaign, r125_p5_evidence as evidence
 from scripts.r11_backer import r125_p5_raw as raw, r125_p5_rules as rules
@@ -150,6 +151,28 @@ class DurableCampaign(unittest.TestCase):
         self.assertEqual(campaign.used(book)["distinct_backer"],1)
         with self.assertRaises(ValueError):
             campaign.settle(book,attempt["id"],claimant,fence,{"actual_http":1},171)
+
+    def test_saved_legacy_body_remains_charged_and_is_adopted_without_reissue(self):
+        book = campaign.initial({"id":"release"})
+        old = [77,1]
+        fence = campaign.acquire(book,old,10)
+        task = {"id":"public","channel":"official","host":"finmind.github.io"}
+        campaign.register(book,[task])
+        attempt = campaign.claim(book,"public",old,fence,11)
+        artifact = {"id":"raw-object","size":8,"sha256":"d"*64}
+        class Original:
+            def meta(self,file_id):
+                return {"name":f'{attempt["id"]}.raw',"parents":["body-folder"],"shared":False,"mimeType":"image/x-raw"}
+        reader = object.__new__(campaign.Campaign)
+        reader.drive = Original()
+        reader.folder = "state-folder"
+        with patch.object(campaign.io,"child_if_present",side_effect=lambda d, p, n: artifact if n.endswith(".raw") else None):
+            recovered = reader.recover_public_body("body-folder",attempt)
+        self.assertNotIn("http",recovered)
+        campaign.recover(book,{tuple(old)},{attempt["id"]:recovered})
+        self.assertEqual(book["tasks"]["public"]["state"],"DONE")
+        self.assertEqual(campaign.used(book)["public_http"],1)
+        self.assertFalse(campaign.eligible(book,80))
 
     def test_retries_subsets_and_host_concurrency(self):
         book=campaign.initial({"id":"release"})
