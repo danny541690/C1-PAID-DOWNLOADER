@@ -48,12 +48,22 @@ class Control:
         board,self.shared=roots(drive)
         self.parent=drive.child(board,"R12_5",folder=True)["id"]
         self.phase=drive.child(self.parent,rule.PHASE,folder=True)["id"]
-        self.release_ref=io.ref(drive,drive.child(self.phase,f"P4_RELEASE_{self.info['code_sha']}.json")["id"])
+        code=self.info["code_sha"]
+        self.release_ref=io.child_if_present(drive,self.phase,f"P4_RELEASE_{code}.json")
+        self.continuation_ref=None
+        if self.release_ref is None:
+            self.continuation_ref=io.ref(drive,drive.child(self.phase,f"P4_CONTINUATION_{code}.json")["id"])
+            update=io.read(drive,self.continuation_ref)
+            require(update["task_id"]==rule.TASK and update["code_sha"]==code and update["phase_folder"]==self.phase and
+                    update["limits"]==rule.LIMITS and update["mode"]=="CONTINUE_ORIGINAL_RELEASE_AND_BUDGET_WITH_ONE_SOURCE_WORKER",
+                    "P4_CONTINUATION_SCOPE")
+            self.release_ref=update["original_release"]
         self.release=io.read(drive,self.release_ref)
         self.inputs=self.release["inputs"]
         require(self.release["task_id"]==rule.TASK and self.release["phase_folder"]==self.phase and
                 self.release["authorization"]=="D-006_USER_P4_DATED_BRONZE_EVIDENCE" and self.release["rules_version"]==rule.RULES and
-                self.release["code_sha"]==self.info["code_sha"] and self.release["limits"]==rule.LIMITS and
+                (self.release["code_sha"]==code or self.continuation_ref is not None and update["master"]==self.inputs["master"]) and
+                self.release["limits"]==rule.LIMITS and
                 self.release["approved_scope"]=="EXISTING_70_NATIVE_DATASETS_AND_EXISTING_QUERIES","P4_RELEASE_BINDING")
         self.master=r125_current.journal(drive)
         self.anchor=io.read(drive,self.inputs["master"])
@@ -261,7 +271,7 @@ def provider(control):
     windows=[compile_task(task,recipes,prep["tasks"]) for task in candidates]
     for turn in range(3):
         stage=runtime.on_batch("P4_APPROVED_DATED_BATCH_1",windows,bounded_policy={
-            "seconds":270,"attempts":rule.LIMITS["attempts_per_task"]})
+            "seconds":270,"attempts":rule.LIMITS["attempts_per_task"],"source_workers":1})
         attempts=stage.get("actual_http",0)+stage.get("uncertain_attempts",0)
         require(attempts<=plan["max_planned_backer_attempts"]<=rule.LIMITS["backer_http"],"P4_PAID_ATTEMPT_FENCE")
         if stage.get("wait") not in {"RUNNING_REPAIR","WAIT_PROVIDER","WAIT_CAPACITY"}:
@@ -277,7 +287,7 @@ def provider(control):
     quota,view,_=autonomous_quota.open_book(runtime.account,parallel=True)
     control.save(PAID_FINAL,stage|{"account_quota_checkpoint":{"sequence":quota["sequence"],"sha256":digest(encode(quota)),
                           "limit":view["limit"],"folder":runtime.account.parent},"consumer_isolation":iso,
-                          "paid_budget_admission":prep["tasks"],"execution":control.info})
+                          "paid_budget_admission":prep["tasks"],"source_workers":1,"execution":control.info})
     github_output(ready="true")
     print(json.dumps({"provider_http":stage.get("actual_http",0),"b10_receipts":stage.get("bronze_receipts",0)}),flush=True)
 
@@ -363,7 +373,7 @@ def reconcile(control):
               "remaining":counts["remaining"],"counts":counts,"provider_historical_denominator":rule.UNKNOWN}
     revision_facts={"preparation":prepared_ref,"audited_preparation":control.saved(AUDITED_INPUT),"provider":provider_ref,
                     "b10":b10,"official_attempts":control.inputs["official_capture"],"official_registry_sha256":digest(encode(original_refs)),
-                    "approved_queries":prepared["tasks"]}
+                    "approved_queries":prepared["tasks"],"continuation":control.continuation_ref}
     root={"base":control.base_inputs,"executed":revision_facts}
     identity=bronze.stamp(root,f"M{control.anchor['sequence']+1}-{digest(encode(root))[:16]}")|{"rules_version":rule.RULES}
     source_table=rule.source_contracts({r["dataset"]:r["contract"] for r in coverage})

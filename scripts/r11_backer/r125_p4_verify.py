@@ -112,6 +112,10 @@ def verify_final(control):
                 "P4_AUDIT_DURABLE_BACKER_CHECKPOINT")
         charged=[x for x in phase["state"]["events"] if x.get("source_disposition")=="HTTP_ATTEMPT" or x.get("unconfirmed")]
         require(len(charged)==totals["backer_http_charged"],"P4_AUDIT_HTTP_ATTEMPT_ACCOUNTING")
+        observed_workers=phase["state"]["rc_run_metrics"]
+        require(stage.get("source_workers")==1 and observed_workers and
+                all(m["worker_limits"]["normal"]==1 for m in observed_workers.values()),
+                "P4_AUDIT_SINGLE_SOURCE_WORKER")
     control.save(AUDIT,{"pass":True,"manifest":final,"execution":control.info,"checked_cases":len(cases),
         "read_original_official_members":len(registry),"independently_replayed_backer_receipts":len(receipts),
         "recomputed_remaining":remaining,"cbdas_external_cases":len(package["EXTERNAL_REQUIREMENTS"]["cbdas"]),

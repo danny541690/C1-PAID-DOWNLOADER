@@ -223,6 +223,10 @@ class Runtime:
                 limits={"seconds":35*60}
                 if bounded_policy:
                     limits={"seconds":bounded_policy["seconds"],"attempt_limit":bounded_policy["attempts"],"yield_on_retry":True}
+                    if "source_workers" in bounded_policy:
+                        workers=bounded_policy["source_workers"]
+                        require(type(workers) is int and 1<=workers<=6,"BOUNDED_SOURCE_WORKER_LIMIT")
+                        limits["max_workers"]=workers
                 record=rc_pipeline.dispatch(batch,record,journal,self.access,self.run,transport,capacity,self.destination,
                                             prior_book=prior[1],repair_only=True,**limits)
             finally:
