@@ -400,6 +400,8 @@ def execute(control):
     book.write(campaign.register, seed_public(control))
     book.write(campaign.register, task_candidates(control, book.state))
     if control.update.get("activate_weight_diagnostic") and not book.state.get("weight_diagnostic"):
+        require(control.predecessor == control.update.get("activation_master") and control.previous is not control.anchor,
+                "P5_DIAGNOSTIC_REQUIRES_THE_AUDITED_BASE_BATCH")
         narrow = weight_diagnostic(control,book.state)
         def record_weight(state):
             if narrow:
