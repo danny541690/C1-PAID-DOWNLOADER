@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 
 from scripts.r11_backer import r125_current as current
 from scripts.r11_backer import r125_p5_bronze as cli
+from scripts.r11_backer import r125_p5_bronze_evidence as adapters
 from scripts.r11_backer import r125_p5_campaign as campaign
 from scripts.r11_backer import r125_p5_evidence as evidence
 from scripts.r11_backer import r125_p5_raw as raw
@@ -14,6 +15,29 @@ from test_r125_p5 import case, recipe, typed
 
 
 class TestBronze(TestCase):
+    def test_stock_without_a_legacy_receipt_still_replays_its_official_scope(self):
+        scope = case() | {"dataset":"TaiwanStockPrice","entity":"5302","venue_platform":"TPEx",
+                          "target_start":"1994-08-01","target_end":"1994-08-31",
+                          "original_claim":{"evidence":{"receipt_witness":None}}}
+        proofs = [{"revision_id":"version","value":{"issuer":"5302","month":"1994-08",
+                                                       "positive_dates":["1994-08-01"]}}]
+        result = cli.stock_evidence(None,{"scope":scope},proofs,{}, {})
+        self.assertEqual(result["missing_keys"],[["1994-08-01","5302"]])
+        self.assertFalse(result["complete_scope"])
+
+    def test_tdcc_pdf_timeline_reads_each_column_without_mixing_frequencies(self):
+        page = """投資決策重要數據-股權分散統計
+權分散表          94/3       104/2     104/5     統計
+          為因應市場資訊透明之   在金管會指導下，   為進一步支持
+          政策方針，集保結算所   初次於政府資料開   資料開放政策，
+          開始於官網按月公布    放平台按月公布    改為按週公布
+"""
+        facts = adapters.tdcc_pdf_columns(page)
+        self.assertEqual([(r["calendar_month"],r["frequency"]) for r in facts],
+                         [("2005-03","monthly"),("2015-02","monthly"),("2015-05","weekly")])
+        self.assertTrue(all(r["exact_effective_day"]=="UNKNOWN" for r in facts))
+        self.assertEqual(len(adapters.tdcc_pdf_columns(page.replace("改為按週公布","等待確認"))),2)
+
     def test_typed_policy_intersection_uses_series_and_tool_instead_of_exchange(self):
         root = case() | {"dataset": "InterestRate", "venue_platform": None,
                          "target_start": "1990-01-01", "target_end": "2000-12-31",

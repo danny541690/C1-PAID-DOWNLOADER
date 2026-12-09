@@ -92,7 +92,7 @@ jobs:
         run: python3 -m scripts.r11_backer.r125_p5_bronze publish
 
   bronze_handover:
-    if: always() && needs.bronze_intake.outputs.run_batch == 'true'
+    if: always() && (needs.bronze_intake.result != 'success' || needs.bronze_intake.outputs.run_batch == 'true')
     needs: [bronze_intake, bronze_execute, bronze_verify, bronze_publish]
     runs-on: ubuntu-latest
     timeout-minutes: 10

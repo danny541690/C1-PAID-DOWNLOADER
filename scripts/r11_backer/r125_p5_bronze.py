@@ -119,6 +119,7 @@ class Control(p5.Control):
         head = book.state.get("published") or {}
         marker = self.head["state"].get("r125_bronze_repair",{})
         return (marker.get("task_id")==TASK and head.get("revision")==self.current["identity"]["revision"] and
+                marker.get("rules_sha256")==rule_sha() and
                 head.get("activity_sha256")==p5.activity(book.state) and not campaign.eligible(book.state,int(time())))
 
     def first(self):
@@ -335,7 +336,7 @@ def stock_evidence(control, case, proofs, catalog, cache):
     native = []
     captures = []
     selector=scope["entity"]
-    accepted = scope["original_claim"].get("evidence",{}).get("receipt_witness",{})
+    accepted = (scope["original_claim"].get("evidence") or {}).get("receipt_witness") or {}
     strict = accepted.get("receipt_id")
     requested = {"dataset":bronze.STOCK,"data_id":selector,"start_date":lo,"end_date":hi}
     candidates = [r for r in evidence.compatible_captures(catalog,requested,["date","stock_id"])
@@ -343,13 +344,18 @@ def stock_evidence(control, case, proofs, catalog, cache):
     for r in candidates:
         rid=r["receipt_id"]
         if rid not in cache:
-            cache[rid] = evidence.claim_capture(control.drive,r)
+            try:
+                cache[rid] = evidence.claim_capture(control.drive,r)
+            except (ValueError, OSError, RuntimeError, EOFError) as error:
+                cache[rid] = ({"receipt_id":rid,"readback_status":"READBACK_FAILED",
+                               "error_class":type(error).__name__},[])
         receipt, rows = cache[rid]
         captures.append(receipt)
         native.extend(rows)
     check = adapter.native_stock_reconciliation(scope,proofs,native,captures)
     return check|{"parent_grain":"POSITIVE_DAILY_TPEX_TRADE_PRICE_KEY_COVERAGE","exact_legacy_receipt":strict,
-                  "value_comparison":"UNKNOWN","pit":"UNKNOWN"}
+                  "value_comparison":"UNKNOWN","pit":"UNKNOWN",
+                  "readback_failure_count":sum(r.get("readback_status")=="READBACK_FAILED" for r in captures)}
 
 
 ROUTE_WAITS = {
@@ -687,7 +693,7 @@ def publish(control):
     expected=r125_current.pointer(predecessor,predecessor=control.predecessor,identity=identity,manifest=ref,
                                   audit=approval,terminal=terminal)
     marker={"task_id":TASK,"campaign_release":control.release_ref,"audit":approval,"identity":identity,
-            "spec_sha256":control.lock["spec"]["sha256"],"policy":POLICY,"raw_entries":0}
+            "spec_sha256":control.lock["spec"]["sha256"],"rules_sha256":rule_sha(),"policy":POLICY,"raw_entries":0}
     old_engine_marker=predecessor["state"]["r125_p5"]|{
         "manifest":ref,"batch_folder_name":control.batch_folder_name,"previous_index":control.previous_index,
         "execution":payload["execution"],"identity":identity}
@@ -718,15 +724,18 @@ def handover():
     _,shared=roots(drive)
     run_id=os.environ["GITHUB_RUN_ID"]
     manifest=None
+    spec_sha=None
     try:
         control=Control(drive)
         manifest=control.repair["input_manifest"]
+        spec_sha=control.lock["spec"]["sha256"]
         index=control.saved("P5_RESULTS_INDEX.json")
     except (ValueError, RuntimeError, KeyError):
         index=None
     info=p5.execution()
     doc={"task_id":TASK,"policy":POLICY,"record_type":"EVIDENCE","execution":info,"raw_entries":0,
-         "job_states":states,"input_manifest":manifest,"results":index,"handover_status":"PUBLISHED" if index else "NO_PUBLISH",
+         "job_states":states,"input_manifest":manifest,"spec_sha256":spec_sha,
+         "results":index,"handover_status":"PUBLISHED" if index else "NO_PUBLISH",
          "recorded_at":taipei_time()}
     name=f'BRONZE_HANDOVER_{run_id}_A{info["attempt"]}.json'
     # The payload's capture time is immutable after the first acknowledgement.

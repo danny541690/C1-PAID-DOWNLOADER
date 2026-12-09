@@ -19,7 +19,7 @@ RULE = "P5_BRONZE_CLOSURE_V2"
 POLICY = "BRONZE_ONLY"
 WORKFLOW = "r12-5-p5-bronze-closure.yml"
 PARSERS = {"lending":"TWSE_T13SA710_V1", "fee":"TWSE_BFIF8U_NATIVE_MULTISET_V1",
-           "stock":"TPEX_ISSUER_DATED_NATIVE_MONTH_V1", "tdcc":"TDCC_PUBLICATION_HISTORY_PDF_V1",
+           "stock":"TPEX_ISSUER_DATED_NATIVE_MONTH_V1", "tdcc":"TDCC_PUBLICATION_HISTORY_PDF_COLUMNS_V2",
            "interest":"FINMIND_DATED_POLICY_EVENT_CONTRACT_V1", "taifex":"TAIFEX_PUBLIC_PRODUCT_FLOOR_V1",
            "weight":"B10_NATIVE_DUAL_SHA_V1", "fee_notes":"FINMIND_FEE_DATED_NOTICES_V1"}
 ROUTE_COUNTS = dict(zip((f"R{i:02}" for i in range(1,13)),(37,160,100,31,47,91,23,46,14,33,4,5),strict=True))
@@ -74,20 +74,31 @@ def tdcc_pdf(raw):
     completed = subprocess.run(["pdftotext","-layout","-","-"],input=raw,capture_output=True,timeout=20,check=False)
     if completed.returncode:
         return None
-    text = completed.stdout.decode("utf-8","replace")
-    tokens = []
+    return tdcc_pdf_columns(completed.stdout.decode("utf-8","replace"))
+
+
+def tdcc_pdf_columns(text):
+    columns = (("2005-03","monthly","官網按月公布"),
+               ("2015-02","monthly","平台按月公布"),
+               ("2015-05","weekly","改為按週公布"))
     for page, content in enumerate(text.split("\f"),1):
-        clean = " ".join(content.split())
-        if "股權分散" not in clean:
+        if "股權分散" not in content:
             continue
-        for year, month, label in ((94,3,"2005-03"),(104,2,"2015-02"),(104,5,"2015-05")):
-            for match in re.finditer(rf"(?<!\d)(?:民國\s*)?{year}\s*[年./／]\s*0?{month}\s*(?:月|[./／])?",clean):
-                fragment = clean[max(0,match.start()-30):match.end()+72]
-                period = "週" if month==5 and year==104 else "月"
-                if re.search(rf"(?:每|按|以|為|由)\s*{period}|{period}(?:底|頻|資料|公布|更新)",fragment):
-                    tokens.append({"calendar_month":label,"frequency":"weekly" if period=="週" else "monthly",
-                                   "page":page,"verbatim_excerpt":fragment})
-    return sorted({(t["calendar_month"],t["page"]):t for t in tokens}.values(),key=lambda t:(t["calendar_month"],t["page"]))
+        lines = content.splitlines()
+        for i,line in enumerate(lines):
+            if not re.search(r"\b94/0?3\s+104/0?2\s+104/0?5\b",line):
+                continue
+            cells = [re.split(r"\s{2,}",row.strip()) for row in lines[i+1:i+4]]
+            if len(cells)!=3 or any(len(row)!=3 for row in cells):
+                continue
+            facts = []
+            for cell,(month,frequency,phrase) in zip(zip(*cells,strict=True),columns,strict=True):
+                excerpt = "".join(cell)
+                if phrase in excerpt:
+                    facts.append({"calendar_month":month,"frequency":frequency,"page":page,
+                                  "verbatim_excerpt":excerpt,"exact_effective_day":"UNKNOWN"})
+            return facts
+    return []
 
 
 def interest_contract(raw):
