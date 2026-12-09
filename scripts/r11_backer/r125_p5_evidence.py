@@ -299,3 +299,20 @@ def scoped_proof(raw, original, scope, binding):
         return None
     except (TypeError, ValueError, KeyError):
         return None
+
+
+def weight_query_contract(raw):
+    """Read FinMind's dated diagnostic example and the report's sampled observation bounds."""
+    article = re.search(rb"<article\b[^>]*>(.*?)</article>",raw,re.S)
+    if article is None:
+        return None
+    words = p4.text(article[1])
+    name = "TaiwanStockMarketValueWeight"
+    date_range = re.search(r"資料期間\s*(\d{4}-\d{2}-\d{2})\s*[～~]\s*(\d{4}-\d{2}-\d{2})",words)
+    params = re.search(r"dataset="+name+r"&start_date=(\d{4}-\d{2}-\d{2})&end_date=\1(?:\s|$)",words)
+    if (not date_range or not params or name not in words or "日頻（交易日）" not in words or
+            "單日、區間、指定代號查詢結果一致" not in words or "採抽樣方式" not in words):
+        return None
+    return {"supported_exact_day":True,"sample_observed_bounds":list(date_range.groups()),
+            "reproduction_date":params[1],"proof_grade":"PUBLISHER_SAMPLED_QUERY_CONTRACT",
+            "provider_complete_population":False}

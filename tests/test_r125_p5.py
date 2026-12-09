@@ -92,6 +92,16 @@ class NativeProof(unittest.TestCase):
         self.assertEqual(rules.after_pit("2026-09-19","2026-09-20T18:00:00+08:00","release",
                                          "2026-09-20T00:00:00+08:00"),"FAIL")
 
+    def test_dated_weight_report_authorizes_a_query_shape_only(self):
+        article = """<article>TaiwanStockMarketValueWeight 日頻（交易日）
+        資料期間 2026-04-27 ～ 2026-12-02 單日、區間、指定代號查詢結果一致
+        dataset=TaiwanStockMarketValueWeight&amp;start_date=2026-12-02&amp;end_date=2026-12-02
+        採抽樣方式驗證</article>""".encode()
+        facts = evidence.weight_query_contract(article)
+        self.assertEqual(facts["sample_observed_bounds"],["2026-04-27","2026-12-02"])
+        self.assertFalse(facts["provider_complete_population"])
+        self.assertIsNone(evidence.weight_query_contract(article.replace(b"end_date=2026-12-02",b"end_date=2026-12-03")))
+
     def test_fixed_baseline_and_csv_uniqueness(self):
         previous = [r for r in ("LENDING_NATIVE_PUBLICATION","CENTRAL_BANK_POLICY_EVENT","HISTORICAL_STOCK_TRADE",
                     "INSTITUTIONAL_NATIVE_PUBLICATION","CBDAS002_NATIVE_DAILY","ALL_PRODUCT_SETTLEMENT",

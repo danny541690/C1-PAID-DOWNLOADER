@@ -43,9 +43,10 @@ class Control:
         code = self.info["code_sha"]
         self.release_ref = io.child_if_present(drive, self.phase, f"P5_RELEASE_{code}.json")
         self.continuation = None
+        self.update = {}
         if self.release_ref is None:
             self.continuation = io.ref(drive, drive.child(self.phase, f"P5_CONTINUATION_{code}.json")["id"])
-            update = io.read(drive,self.continuation)
+            update = self.update = io.read(drive,self.continuation)
             require(update["code_sha"] == code and update["task_id"] == rules.TASK and update["phase_folder"] == self.phase and
                     update["rules_version"] == rules.RULES and update["limits"] == rules.LIMITS and
                     update["authorization"] == "CONTINUE_P5_WITH_ORIGINAL_RELEASE_AND_EXISTING_BUDGET", "P5_CONTINUATION_BINDING")
@@ -270,6 +271,51 @@ def task_candidates(control, state):
     return candidates
 
 
+def weight_diagnostic(control, state):
+    """One exact trading session resolves whether the broad empty window also returns an empty day."""
+    response = next((i for i in control.publicly_known(state) if i["task"]=="weight_publisher_quality_contract" and i["body"]),None)
+    if response is None:
+        return None
+    data = io.exact_bytes(control.drive,response["body"])
+    if response["body_encoding"] == "gzip":
+        data = gzip.decompress(data)
+    require(digest(data)==response["raw_sha256"],"P5_WEIGHT_PUBLIC_ORIGINAL_SHA")
+    quality = evidence.weight_query_contract(data)
+    if not quality:
+        return None
+    [scope] = [s for s in control.scopes if s["case_id"] in response["case_ids"] and s["dataset"]==bronze.WEIGHTS]
+    known = control.catalog[bronze.WEIGHTS]
+    start, end = scope["target_start"],scope["target_end"]
+    broad_empty = [r for r in known if not r["row_count"] and not r["entity"] and r["query_start"]==start and r["query_end"]==end]
+    if not broad_empty or not (bronze.day(start) and bronze.day(end)):
+        return None
+    date_receipts = [r for r in control.catalog["TaiwanStockTradingDate"] if r["row_count"] and
+                     (r["actual_end"] is None or r["actual_end"] >= start)]
+    same_day = {r["query_start"] for r in known if r["query_start"]==r["query_end"] and not r["entity"]}
+    left, right = quality["sample_observed_bounds"]
+    observed = {}
+    for item in date_receipts:
+        record, native = evidence.claim_capture(control.drive,item)
+        for row in native:
+            day = row.get("date")
+            if bronze.day(day) and max(start,left)<=day<=min(end,right) and day not in same_day:
+                observed[day] = record
+    if not observed:
+        return None
+    day = max(observed)
+    params = {"dataset":bronze.WEIGHTS,"start_date":day,"end_date":day}
+    narrow = [k for k in state["tasks"].values() if k["task"].get("query_hash")==rules.canonical(["FinMind/v4/data",params])]
+    if narrow:
+        return None
+    proof = {"case_id":scope["case_id"],"scope":rules.scope_identity(scope),"original":response["body"],
+             "new_information":True,"question":"Test the latest verified exact session inside a previously empty ranged query.",
+             "provider_explicit_keys":False,"fields":["date","type","stock_id"],"modes":["SERIES_RANGE","MARKET_DAY"],
+             "reference_trading_date":observed[day],"published_query_contract":quality,
+             "broad_empty_receipts":[r["receipt_id"] for r in broad_empty]}
+    return rules.admit("VERIFY_PROVIDER_WINDOW",scope,params,proof,control.material["recipes"],
+                       known={"keys":set(),"same_query_without_new_evidence":False})
+
+
 class Provider(r123_runtime.Runtime):
     campaign = "R12_5_P5_NATIVE_REPAIR"
     task_id = rules.TASK
@@ -285,7 +331,11 @@ class Provider(r123_runtime.Runtime):
 
 def backer(control, task, attempt):
     if control.runtime is None:
-        r123_runtime.check_provider_isolation(control.info["run"], broker_workflow=rules.WORKFLOW, entry_module="r125_p5")
+        try:
+            r123_runtime.check_provider_isolation(control.info["run"], broker_workflow=rules.WORKFLOW, entry_module="r125_p5")
+        except ValueError as exc:
+            return {"state":"BLOCKED_ACCOUNT_ISOLATION","cause":str(exc),"actual_http":0,"uncertain_attempts":0,
+                    "dispatch_intent":attempt["id"]}
         r124 = control.material["governance"]
         base = r124["inputs"]
         baseline = {k: io.read(control.drive, base[k]) for k in ("base", "delta", "r122_checkpoint", "r123_master", "checkpoint")}
@@ -314,7 +364,8 @@ def activity(state):
 
 def needs_replay(control, book):
     published = book.state["published"]
-    return (not published or published.get("activity_sha256") != activity(book.state) or
+    needs_weight = control.update.get("activate_weight_diagnostic") and not book.state.get("weight_diagnostic")
+    return (not published or needs_weight or published.get("activity_sha256") != activity(book.state) or
             bool(campaign.eligible(book.state, int(time()))))
 
 
@@ -348,6 +399,13 @@ def execute(control):
     book.take(control.body_dir)
     book.write(campaign.register, seed_public(control))
     book.write(campaign.register, task_candidates(control, book.state))
+    if control.update.get("activate_weight_diagnostic") and not book.state.get("weight_diagnostic"):
+        narrow = weight_diagnostic(control,book.state)
+        def record_weight(state):
+            if narrow:
+                campaign.register(state,[narrow])
+            state["weight_diagnostic"] = narrow["id"] if narrow else "NO_NEW_EXACT_ELIGIBLE_QUERY"
+        book.write(record_weight)
     book.process(control.body_dir, lambda task, intent: backer(control, task, intent))
     book.write(campaign.register, task_candidates(control, book.state))
     campaign_ref = book.ref()
@@ -370,9 +428,20 @@ def execute(control):
 def reverify_receipts(control, packages):
     ids = {r["observation"]["receipt_ref"]["receipt_id"] for r in packages.values() if r["observation"]["receipt_ref"]}
     indexes = evidence.read_receipts(control.catalog, ids)
+    cached = {}
+    if control.previous is not control.anchor:
+        for archived in control.previous_read("EVIDENCE_BUNDLES").values():
+            prior = archived["original_capture"]
+            if prior and prior["state"] == "DUAL_SHA_REPLAY_PASS":
+                cached[prior["receipt_id"]] = prior
     def verify(ref_id):
         if ref_id not in indexes:
             return ref_id, {"state": "INDEX_RECEIPT_MISSING"}
+        if ref_id in cached:
+            old = cached[ref_id]
+            require(old["refs"] == indexes[ref_id]["files"] and old["params"] == indexes[ref_id]["query"],
+                    "P5_REUSE_PRIOR_READBACK_SHAPE")
+            return ref_id, old | {"readback_basis":"PRECEDING_INDEPENDENTLY_AUDITED_BATCH"}
         try:
             details, _ = evidence.claim_capture(control.drive, indexes[ref_id])
         except (OSError, ValueError, RuntimeError, EOFError) as err:
@@ -422,7 +491,9 @@ def paid_evidence(control, state):
         details, native = evidence.claim_capture(control.drive, source)
         fields = task["proof"]["fields"]
         expected = {tuple(key) for key in task["keys"]}
-        selected = [r for r in native if all(k in r for k in fields) and tuple(r[k] for k in fields) in expected]
+        selected = [r for r in native if all(k in r and r[k] is not None for k in fields) and
+                    (tuple(r[k] for k in fields) in expected or
+                     not expected and fields[0]=="date" and task["window"]["start"]==r["date"]==task["window"]["end"])]
         actual = {tuple(r[k] for k in fields) for r in selected}
         receipt_in_legacy = evidence.read_receipts(control.catalog, {receipt["receipt_id"]})
         version = task["edition"]
@@ -575,6 +646,14 @@ def evaluate_cases(control, packages, originals, captures, facts, paid, response
             scope_fact["replacement_event_date"] = None
         bounds = scope["unknown_boundary_fields"]
         actionable = old.get("next_requirement") or "Reconcile exact dates, native scope and provenance"
+        incremental = [r for r in paid if ident in r["task"]["case_ids"]]
+        if incremental:
+            scope_fact["incremental_provider_evidence"] = [{"request_id":r["capture"]["request_id"],
+                "receipt_id":r["capture"]["receipt_id"],"native_keys":r["keys"],"edition":r["edition"],
+                "query":r["capture"]["params"],"empty_original":r["empty_capture"],"full_parent_scope_proven":False}
+                for r in incremental]
+            if any(r["keys"] for r in incremental):
+                actionable = "Exact provider observations are in the coverage ledger. Reconcile the independent domain for the remaining parent dates."
         roles = ["VERIFY_EXACT_SCOPE"] if bounds else ["REUSE_AND_PARSE", "OFFICIAL_TARGET_SCOPE", "RECONCILE_NATIVE_CONTRACT"]
         if ds == bronze.CBDAS:
             roles = ["WAIT_EXISTING_LICENSED_DAILY_ORIGINAL"]
@@ -687,6 +766,7 @@ def replay(control, state):
                 for era in now["core_and_extended"]),
               "newly_reopened":sum(r["before"]["closed"] and not r["closed"] for r in decisions),
               "original_readbacks":dict(Counter(v["state"] for v in captures.values())),
+              "previous_batch_original_readbacks_reused":sum(v.get("readback_basis") is not None for v in captures.values()),
               "prior_official_objects_reused":len(originals.read_ids),"provider_receipt_catalog":history["immutable_download_receipts"],
               "additional_cohort":len(history["additional"]), "datasets":len(coverage),
               "new_backer_receipts":sum(r["new"] for r in paid),"empty_backer_receipts":sum(r["empty_capture"] for r in paid if r["new"]),
