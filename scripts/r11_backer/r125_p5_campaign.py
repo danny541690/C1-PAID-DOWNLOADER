@@ -1,12 +1,14 @@
 """Reserved-ID campaign state. The only network dispatches are committed attempts."""
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+import gzip
 from time import time
 from urllib.parse import urlsplit
 
 from . import r125_controller as io, r125_p4_public as public, r125_p5_rules as rules
 from .cross_run_ledger import DriveJournal
 from .drive_retry import map_context
+from .integration_pilot import digest
 from .quota import retry_deadline
 from .r122_intake import require
 from .test_archive import GitHub
@@ -211,7 +213,30 @@ class Campaign:
     def saved_result(self, attempt):
         return io.child_if_present(self.drive, self.folder, f"{attempt['id']}.json")
 
-    def take(self):
+    def recover_public_body(self, folder, attempt):
+        stem = attempt["id"]
+        packed = io.child_if_present(self.drive, folder, f"{stem}.raw.gz")
+        if packed:
+            intent = io.child_if_present(self.drive,self.folder,f"{stem}.http-intent.json")
+            if intent is None:
+                return None
+            recorded = io.read(self.drive,intent)
+            raw_bytes = gzip.decompress(io.exact_bytes(self.drive,packed))
+            require(digest(raw_bytes) == recorded["sha256"] and len(raw_bytes) == recorded["size"],
+                    "P5_RECOVERED_PUBLIC_BODY_MISMATCH")
+            return recorded | {"body":packed,"body_encoding":"gzip"}
+        original = io.child_if_present(self.drive,folder,f"{stem}.raw")
+        if original:
+            # An old Drive server normalized this extension. Match the exact dispatch ID
+            # and preserve the bytes without fabricating the missing transport status.
+            meta = self.drive.meta(original["id"])
+            require(meta["name"] == f"{stem}.raw" and meta["parents"] == [folder] and meta["shared"] is False,
+                    "P5_LEGACY_PUBLIC_BODY_PARENT")
+            return {"state":"ARCHIVED_RESPONSE_WITHOUT_TRANSPORT_METADATA","body":original,
+                    "sha256":original["sha256"],"size":original["size"]}
+        return None
+
+    def take(self, body_folder):
         now = int(time())
         lease = self.state["lease"]
         old = tuple(lease["worker"]) if lease else None
@@ -224,8 +249,13 @@ class Campaign:
             worker = tuple(attempt["worker"])
             if worker not in finished and worker != tuple(self.worker) and remote_finished(*worker):
                 finished.add(worker)
-            if worker in finished and (ref := self.saved_result(attempt)) is not None:
+            if worker not in finished:
+                continue
+            if ref := self.saved_result(attempt):
                 known[attempt["id"]] = io.read(self.drive, ref)
+            elif attempt["channel"] != "backer":
+                if result := self.recover_public_body(body_folder,attempt):
+                    known[attempt["id"]] = result
         def start(state):
             recover(state, finished, known)
             return acquire(state, self.worker, now, previous_terminal=terminal)
@@ -257,7 +287,12 @@ class Campaign:
                                zip(dispatch, map_context(pool, fetch, (x[0] for x in dispatch)), strict=True)]
             for task, attempt, outcome, body in results:
                 if body is not None:
-                    outcome["body"] = io.immutable(self.drive, body_folder, f"{attempt['id']}.raw", body, "application/octet-stream")
+                    stem = attempt["id"]
+                    require(outcome["sha256"] == digest(body) and outcome["size"] == len(body), "P5_PUBLIC_BODY_BEFORE_ARCHIVE")
+                    io.object_file(self.drive,self.folder,f"{stem}.http-intent.json",outcome)
+                    packed = gzip.compress(body,mtime=0)
+                    outcome["body"] = io.immutable(self.drive,body_folder,f"{stem}.raw.gz",packed,"application/gzip")
+                    outcome["body_encoding"] = "gzip"
                 if not outcome.get("wait"):
                     io.object_file(self.drive, self.folder, f"{attempt['id']}.json", outcome)
                 self.write(settle, attempt["id"], self.worker, self.fence, outcome, int(time()))

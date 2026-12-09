@@ -115,26 +115,33 @@ class Control:
         return doc["payload"]
 
     @cached_property
-    def material(self):
+    def history(self):
         p4_release = io.read(self.drive, self.sealed["identity_inputs"]["base"]["release"])
         p3_index = io.read(self.drive, p4_release["inputs"]["result_index"])
         p3_manifest = io.read(self.drive, p3_index["payload"]["manifest"])
         p3_release = io.read(self.drive, p3_manifest["payload"]["inputs"]["release"])
         p2_final = io.read(self.drive, io.read(self.drive, p3_release["inputs"]["p2_index"])["manifest"])
         history = io.read(self.drive, p2_final["approval"])["inputs"]
-        baseline = io.read(self.drive, history["r125_certificate"])
-        intake = io.read(self.drive, baseline["evidence"]["cases"])
-        books, matrix, axes, recipes, governance = r125_p2_replay.official_originals(self.drive, history, baseline)
-        r124 = io.read(self.drive, governance["inputs"]["r124_original_approval"])
-        p4_provider = evidence.document(self.drive, self.sealed["identity_inputs"]["executed"]["provider"])["payload"]
-        return {"intake": {v["case_id"]: v for v in intake}, "baseline": baseline, "books": books, "matrix": matrix,
-                "axes": axes, "recipes": recipes, "governance": r124, "p2_final": p2_final, "p4_provider": p4_provider,
-                "m27_budget_used": self.anchor["state"]["terminal_fact"]["counts"]}
+        return history
+
+    @cached_property
+    def baseline(self):
+        return io.read(self.drive,self.history["r125_certificate"])
+
+    @cached_property
+    def intake(self):
+        return {r["case_id"]: r for r in io.read(self.drive,self.baseline["evidence"]["cases"])}
+
+    @cached_property
+    def material(self):
+        books, matrix, axes, recipes, governance = r125_p2_replay.official_originals(self.drive,self.history,self.baseline)
+        r124 = io.read(self.drive,governance["inputs"]["r124_original_approval"])
+        return {"books":books, "matrix":matrix,"axes":axes,"recipes":recipes,"governance":r124}
+
 
     @cached_property
     def catalog(self):
-        material = self.material
-        baseline = material["baseline"]
+        baseline = self.baseline
         catalog = r125_p2_replay.read_catalog(self.drive, baseline, io.read(self.drive, baseline["evidence"]["b10"]))
         prev_refs = [self.sealed["identity_inputs"]["executed"]["b10"]]
         # P2/P3 canary and other receipts are added in the order they were committed.
@@ -149,7 +156,7 @@ class Control:
                     catalog[q["dataset"]].append(r125_index.original_row(q["dataset"], q, receipt, "0.98 R12.5 P2-P4"))
         requests, receipts = ({v[k] for rows in catalog.values() for v in rows} for k in ("request_id", "receipt_id"))
         require(len(requests) == len(receipts) == sum(map(len, catalog.values())) ==
-                material["m27_budget_used"]["receipt_count"], "P5_M27_RECEIPT_RECONCILIATION")
+                self.anchor["state"]["terminal_fact"]["counts"]["receipt_count"], "P5_M27_RECEIPT_RECONCILIATION")
         return catalog
 
     @cached_property
@@ -159,7 +166,7 @@ class Control:
     @cached_property
     def scopes(self):
         attachment = io.exact_bytes(self.drive, self.inputs["case_csv"]) if self.inputs.get("case_csv") else None
-        return rules.draft_rows(self.m27_rows, self.material["intake"], attachment)
+        return rules.draft_rows(self.m27_rows, self.intake, attachment)
 
     @cached_property
     def closure_bindings(self):
@@ -186,12 +193,14 @@ class Control:
             out.append({"id": entry["id"], "task": task["name"], "case_ids": task["case_ids"], "source": task["authority"],
                         "source_url": task["url"], "state": entry["state"], "http": meta.get("http"),
                         "outcome": meta["state"], "original_retrieved_at": meta.get("retrieved_at"),
-                        "body": meta.get("body"), "started_at": entry["started_at"]})
+                        "body": meta.get("body"), "body_encoding":meta.get("body_encoding"),
+                        "raw_sha256":meta.get("sha256"),"raw_size":meta.get("size"),
+                        "started_at": entry["started_at"]})
         return sorted(out, key=lambda v: v["id"])
 
 
 def older_budget(control):
-    report = control.material["m27_budget_used"]
+    report = control.anchor["state"]["terminal_fact"]["counts"]
     rem = report["budgets_remaining"]
     require(rem["distinct_backer_queries"] == rules.LIMITS["distinct_backer"] and
             rem["backer_http"] == rules.LIMITS["backer_http"] and
@@ -212,12 +221,15 @@ def seed_public(control):
 
 def task_candidates(control, state):
     """Source bindings admit native tasks only from independently parsed target evidence."""
+    bindings = control.release.get("provider_bindings", [])
+    if not bindings:
+        return []
     candidates = []
     scopes = {s["case_id"]: s for s in control.scopes}
     recipes = control.material["recipes"]
     seen_queries = {rules.canonical(["FinMind/v4/data", row["query"]]) for group in control.catalog.values() for row in group}
     prior_probes = {t["task"].get("query_hash") for t in state["tasks"].values() if t["attempt_ids"]}
-    for binding in control.release.get("provider_bindings", []):
+    for binding in bindings:
         # A binding names an approved public native JSON schema and its actual sealed source;
         # no candidate is derived from a search result, webpage summary or another case.
         scope = scopes[binding["case_id"]]
@@ -333,7 +345,7 @@ def execute(control):
         output(audit="false")
         print("CAMPAIGN_IDLE_NO_DUE_EXECUTABLE_TASK", flush=True)
         return
-    book.take()
+    book.take(control.body_dir)
     book.write(campaign.register, seed_public(control))
     book.write(campaign.register, task_candidates(control, book.state))
     book.process(control.body_dir, lambda task, intent: backer(control, task, intent))
@@ -378,6 +390,10 @@ def public_evidence(control, state, originals):
         if result["body"] is None:
             continue
         content = io.exact_bytes(control.drive, result["body"])
+        if result["body_encoding"] == "gzip":
+            content = gzip.decompress(content)
+        require(digest(content) == result["raw_sha256"] and len(content) == result["raw_size"],
+                "P5_PUBLIC_VOLUME_AND_SHA_READBACK")
         if result["source"] == "TDCC" and result["http"] == 200:
             history.append((result, content))
     history.extend(originals.named("tdcc_equity"))
@@ -747,8 +763,9 @@ def raw_roundtrip(control, plan):
             continue
         _, native = evidence.claim_capture(control.drive, entry)
         parquet, proof = raw.parquet(part, [native], isolated=True)
-        ref = io.immutable(control.drive, isolated, f'{part["partition_id"]}.parquet', parquet, "application/octet-stream")
-        require(io.exact_bytes(control.drive, ref) == parquet, "P5_RAW_ISOLATED_DRIVE_READBACK")
+        packed = gzip.compress(parquet,mtime=0)
+        ref = io.immutable(control.drive,isolated,f'{part["partition_id"]}.parquet.gz',packed,"application/gzip")
+        require(gzip.decompress(io.exact_bytes(control.drive,ref)) == parquet, "P5_RAW_ISOLATED_DRIVE_READBACK")
         results.append({"partition_id":part["partition_id"],"isolated_raw_result":ref,"proof":proof})
     return results
 
