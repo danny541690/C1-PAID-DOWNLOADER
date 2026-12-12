@@ -50,3 +50,25 @@ class Native(TestCase):
         j.save.assert_called_once()
         with self.assertRaises(Hold):
             bind(j, [])
+
+    def test_abbreviated_digest_requires_full_matching_receipt(self):
+        from transfer import execute, make_intent
+        rows, _ = sample()
+        row, proof = rows
+        row['name'] = 'document_' + row['sha256Checksum'][:12] + '.raw'
+        row['path'] = '1981/demo/01/' + row['name']
+        proof['path'] = row['path'] + '.receipt.json'
+        data = json.dumps(dict(sha256=row['sha256Checksum'], source='demo', bytes=7,
+                               pit_verified=False)).encode()
+        proof['sha256Checksum'] = sha(data)
+        self.assertFalse(qualify([row]))
+        self.assertEqual(qualify(rows)[0]['kind'], 'short')
+        d = Mock()
+        d.read.return_value = data
+        intent = make_intent(row, 'dest')
+        inherit_evidence(d, row, intent)
+        self.assertFalse(intent['inherited_checks']['pit_verified'])
+        d.read.return_value = b'{}'
+        result = execute(d, row, make_intent(row, 'dest'))
+        self.assertEqual((result['state'], result['reason']), ('HOLD', 'receipt_not_confirmed'))
+        d.copy.assert_not_called()

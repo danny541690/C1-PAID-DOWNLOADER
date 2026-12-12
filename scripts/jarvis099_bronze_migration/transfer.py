@@ -143,11 +143,19 @@ def inherit_evidence(d, row, intent):
         proof = json.loads(raw)
     except (ValueError, UnicodeError):
         return
-    if (isinstance(proof, dict) and proof.get('raw_sha256') == row['sha256Checksum']
+    if (isinstance(proof, dict) and proof.get('raw_sha256') and proof.get('raw_sha256') == row.get('sha256Checksum')
             and proof.get('schema') == 'JARVIS_NATIVE_RAW_RECEIPT_V1'):
+        intent['evidence_status'] = 'verified_reference'
         intent['inherited_checks'] = {key: proof.get(key) for key in
             ('schema', 'source', 'basic_verified', 'numeric_verified', 'full_acceptance',
              'pit_verified', 'mode', 'raw_reference', 'raw_sha256', 'previous_reference')}
+    elif (isinstance(proof, dict) and proof.get('sha256') == row.get('sha256Checksum')
+          and proof.get('sha256') and str(proof.get('bytes')) == str(row['size'])
+          and str(proof.get('source', '')).lower() == row['lane'].lower()):
+        intent['evidence_status'] = 'verified_reference'
+        intent['inherited_checks'] = {k: proof.get(k) for k in
+            ('source', 'basic_verified', 'numeric_verified', 'full_acceptance', 'pit_verified',
+             'sha256', 'bytes')}
 
 
 def execute(d, row, intent, recover=False):
@@ -164,6 +172,8 @@ def execute(d, row, intent, recover=False):
     try:
         if not recover and intent.get("evidence"):
             inherit_evidence(d, row, intent)
+            if row.get('requires_proof') and intent.get('evidence_status') != 'verified_reference':
+                return _finish(intent, 'HOLD', 'receipt_not_confirmed')
         live = d.get(row["id"])
         if not same_source(row, live):
             return _finish(intent, "HOLD", "source_changed")
