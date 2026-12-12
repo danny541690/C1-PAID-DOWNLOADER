@@ -9,6 +9,7 @@ import traceback
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
+import continuation
 import inventory
 import transfer
 from drive import Drive, DriveError, FOLDER
@@ -150,20 +151,28 @@ def capacity(j):
 
 def run(j, mode):
     stop = lambda: time.monotonic() - j.start > DEADLINE
+    j.r.pop('continuation', None)
     j.r.update(blockers=[], next='read back pilots and freeze private manifest')
+    if mode != 'inspect':
+        j.r['enabled'] = True
     j.r['quota_at_start'] = j.d.about()
     review_pilots(j)
     probe(j)
     j.r['history'] = j.blob('run', dict(run=j.info, previous=j.r.get('history'),
-                                       prior_revision=j.cp['revision'], probe=j.r['probe']))
+                                       prior_revision=j.cp['revision'], probe=j.r['probe'],
+                                       previous_status=j.cp['status'], prior_owner=j.r.get('prior_owner'),
+                                       previous_failure=j.r.pop('failure', None),
+                                       change='R3 sole publisher, page checkpoints, bounded recovery',
+                                       tests='isolated regression suite passed before OAuth access'))
     j.save('PREFLIGHT_VERIFIED')
     for kind in ('source', 'target'):
         scan(j, kind, stop)
         if not j.r['scans'][kind].get('done'):
-            return 'INVENTORY_PAUSED'
+            return 'INVENTORY_PAUSED' if mode == 'inspect' else 'CONTINUE'
     rows = load_scan(j, 'source')
     freeze(j, rows)
-    capacity(j)
+    if not j.r.get('inflight'):
+        capacity(j)
     if mode == 'inspect':
         j.r['next'] = 'migrate after preflight and integrated regressions'
         return 'INSPECTED'
@@ -186,18 +195,33 @@ def main():
         data = locate(d)
         cp = data[0]
         prev = cp.get('r3', {})
-        if cp.get('production_migration_complete') or (mode == 'resume' and
-                (not prev.get('enabled') or not prev.get('continuation'))):
+        if not continuation.allowed(cp, info):
             print('No eligible work')
+            return 0
+        if cp.get('production_migration_complete') and data[1].get('checkpoint_revision') == cp['revision'] and (
+                data[1].get('production_migration_complete') and data[2]['modifiedTime'] <= data[4]['modifiedTime']):
+            print('Already reconciled')
             return 0
         phase = 'owner'
         check_owner(prev.get('owner'), info)
         phase = 'private_journal'
         j = Journal(d, info, data)
         phase = 'execute'
+        if cp.get('production_migration_complete'):
+            require(prev.get('success_indexes'), 'completion_indexes_missing')
+            j.save('RECONCILED')
+            return 0
+        before = continuation.signature(prev)
         status = run(j, mode)
+        if status == 'CONTINUE':
+            phase = 'continuation'
+            continuation.enqueue(j, github, WORKFLOW, before)
+            return 0
+        if status == 'RECONCILED':
+            phase = 'publish_indexes'
+            continuation.index_success(j)
         j.save(status)
-        return 0
+        return int(status in ('HOLD', 'PARTIAL_HOLD'))
     except Exception as exc:
         # Neither provider messages, tracebacks, response bodies nor paths go to Actions.
         reason = (exc.reason if isinstance(exc, DriveError) else
@@ -206,7 +230,8 @@ def main():
         print('R3 stopped', phase, reason, 'line', frames[-1][1] if frames else 0, flush=True)
         if j is not None:
             try:
-                j.r.update(blockers=[reason], next='review HOLD and resume durable checkpoint',
+                j.r.pop('continuation', None)
+                j.r.update(active_slots=0, enabled=False, blockers=[reason], next='review HOLD and resume durable checkpoint',
                            failure=dict(phase=phase, reason=reason, frames=frames, run=j.info))
                 j.save('HOLD')
             except Exception:

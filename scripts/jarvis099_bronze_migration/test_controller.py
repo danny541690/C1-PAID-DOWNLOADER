@@ -53,3 +53,35 @@ class Guards(TestCase):
         with self.assertRaises(Hold):
             journal.update(meta, b'bad')
         self.assertEqual(d.update.call_count, 1)
+
+    @patch('builtins.print')
+    def test_continuation_published_before_one_dispatch(self, _print):
+        import continuation
+        j = Mock(r=dict(enabled=True, owner=dict(run_id=7), batches=2, blockers=[]),
+                 info=dict(run_id=7, sha='ok'), cp={'status': 'CONTINUE', 'production_migration_complete': False})
+        j.cp['r3'] = j.r
+        events = []
+        j.save.side_effect = events.append
+
+        def github(path, body=None):
+            if body:
+                events.append('dispatch')
+            return {'object': {'sha': 'ok'}, 'workflow_runs': []}
+
+        continuation.enqueue(j, github, 'test', [1, 0, False, False])
+        self.assertEqual(events, ['CONTINUE', 'dispatch'])
+        info = dict(mode='resume', run_id=8, sha='ok')
+        self.assertTrue(continuation.allowed(j.cp, info))
+        self.assertFalse(continuation.allowed(j.cp, dict(info, sha='changed')))
+        with self.assertRaises(Hold):
+            continuation.enqueue(j, github, 'test', continuation.signature(j.r))
+        self.assertEqual(events.count('dispatch'), 1)
+
+    def test_any_existing_queued_job_prevents_second_dispatch(self):
+        import continuation
+        j = Mock(r=dict(enabled=True, batches=2, blockers=[]),
+                 info=dict(run_id=8, sha='ok'), cp={'production_migration_complete': False})
+        fake = Mock(return_value={'object': {'sha': 'ok'}, 'workflow_runs': [{'id': 9}]})
+        with self.assertRaises(Hold):
+            continuation.enqueue(j, fake, 'test', [1, 0, False, False])
+        j.save.assert_not_called()

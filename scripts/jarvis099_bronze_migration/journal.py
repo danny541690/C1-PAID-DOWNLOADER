@@ -50,8 +50,9 @@ def child(d, parent, name):
     return item
 
 
-def directory(d, parent, name):
+def directory(d, parent, name, create=True):
     found = d.children(parent, name)
+    require(found or create, 'target_parent_missing')
     if not found:
         try:
             created = d.mkdir(parent, name)
@@ -130,8 +131,10 @@ class Journal:
         self.task = self.cp['task_folder_id']
         self.start = time.monotonic()
         self.orig = d.read(self.result['id']).split(b'\n<!-- R3-LIVE -->')[0]
-        self.folder = directory(d, self.task, 'R3_Evidence')
+        self.folder = directory(d, self.task, 'R3_Evidence', not self.r.get('evidence_folder'))
+        require(self.r.get('evidence_folder', self.folder) == self.folder, 'evidence_folder_changed')
         self.r['evidence_folder'] = self.folder
+        self.r['prior_owner'] = self.r.get('owner')
         self.r['owner'] = info
         self.r['runtime'] = {'oauth': True, 'quota_remaining_api': None,
                              'runner': 'standard public Linux', 'billing_minutes_remaining': None}
@@ -142,6 +145,7 @@ class Journal:
     def blob(self, label, obj, parent=None):
         self.guard()
         data = gzip.compress(encode(obj), compresslevel=3, mtime=0)
+        require(len(data) < 5_000_000, 'chunk_too_large')
         name = f"{label}-{self.info['run_id']}-{uuid4().hex}.json.gz"
         parent = parent or self.folder
         item = self.d.create(parent, name, data, 'application/gzip')
@@ -192,6 +196,10 @@ class Journal:
         st.update({k: c[k] for k in ('status','updated_utc','production_migration_complete',
                                       'full_copy_progress_percent','total_eligible_original_files')})
         st.update(revision=st['revision'] + 1, checkpoint_revision=c['revision'],
+                  inventory={k: {p: v.get(p) for p in ('pages', 'objects', 'done', 'observed_until')}
+                             for k, v in r.get('scans', {}).items()},
+                  throughput=r.get('throughput'), last_batch_slots=r.get('batch_slots'),
+                  pool=r.get('adaptive', {}).get('slots'),
                   formal_run_id=r.get('formal_run_id'), last_run=self.info,
                   counters=counts, blockers=c['blockers'], next=c['next_actions'][0],
                   specification_status='R3_IMPLEMENTED', note='Copy integrity only. No RAW release.')
@@ -202,6 +210,6 @@ class Journal:
                 f" · attempt {self.info['attempt']} · `{self.info['sha']}`\n\n"
                 f"固定分母 {total if total is not None else '尚未完成盤點'}。僅核對搬運完整性，未放行 RAW。\n\n"
                 f"最新斷點見 checkpoint.json。歷次收據及調速紀錄見 R3_Evidence。\n\n"
-                f"```json\n{json.dumps(dict(counts=counts,blockers=c['blockers'],next=st['next']),ensure_ascii=False,indent=2)}\n```\n")
+                f"```json\n{json.dumps(dict(counts=counts,throughput=st['throughput'],pool=st['pool'],blockers=c['blockers'],next=st['next']),ensure_ascii=False,indent=2)}\n```\n")
         self.update(self.result, self.orig + text.encode())
         print('R3', status, 'revision', c['revision'], 'verified', verified, 'total', total, flush=True)
