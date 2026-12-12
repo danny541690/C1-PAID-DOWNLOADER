@@ -1,0 +1,46 @@
+name: JARVIS 0.99 Bronze migration R3
+run-name: Bronze R3 / ${{ inputs.mode }}
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Explicit task mode
+        type: choice
+        required: true
+        default: inspect
+        options: [inspect, migrate, resume]
+concurrency:
+  group: fd-bronze-mig-001
+  cancel-in-progress: false
+permissions:
+  contents: read
+  actions: write
+jobs:
+  controller:
+    if: github.repository == 'danny541690/C1-PAID-DOWNLOADER' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check revision and isolated regression suite
+        working-directory: scripts/jarvis099_bronze_migration
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -s controller.py
+          test -f test_controller.py
+          python3 -m unittest discover -p 'test_*.py'
+      - name: Run single publisher and bounded workers
+        working-directory: scripts/jarvis099_bronze_migration
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          R3_MODE: ${{ inputs.mode }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: python3 controller.py
