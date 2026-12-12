@@ -85,3 +85,22 @@ class Guards(TestCase):
         with self.assertRaises(Hold):
             continuation.enqueue(j, fake, 'test', [1, 0, False, False])
         j.save.assert_not_called()
+
+    @patch('journal.time.sleep')
+    def test_journal_response_loss(self, _sleep):
+        from drive import DriveError
+        j = Journal.__new__(Journal)
+        j.thread = threading.get_ident()
+        j.info, j.folder, j.d = {'run_id': 1}, 'private', Mock()
+
+        def uncertain(parent, name, data, mime):
+            j.d.read.return_value = data
+            raise DriveError(0, 'transport')
+
+        j.d.create.side_effect = uncertain
+        j.d.children.side_effect = [[], [dict(id='recovered', parents=['private'],
+                                               shared=False, ownedByMe=True)]]
+        ref = j.blob('test', {'x': 1})
+        self.assertEqual(j.load(ref), {'x': 1})
+        self.assertEqual(j.d.create.call_count, 1)
+        self.assertEqual(j.d.children.call_count, 2)

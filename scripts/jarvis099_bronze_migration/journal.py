@@ -148,7 +148,19 @@ class Journal:
         require(len(data) < 5_000_000, 'chunk_too_large')
         name = f"{label}-{self.info['run_id']}-{uuid4().hex}.json.gz"
         parent = parent or self.folder
-        item = self.d.create(parent, name, data, 'application/gzip')
+        try:
+            item = self.d.create(parent, name, data, 'application/gzip')
+        except DriveError as exc:
+            if not exc.transient:
+                raise
+            # A transport loss can hide a durable write. Recover the original
+            # UUID, never issue another create for the same journal event.
+            for delay in (0, 1, 3):
+                time.sleep(delay)
+                matches = self.d.children(parent, name)
+                if matches:
+                    break
+            item = one(matches, 'journal_write_unknown')
         require(item['parents'] == [parent] and not item['shared'] and item['ownedByMe']
                 and self.d.read(item['id']) == data, 'evidence_readback')
         return dict(id=item['id'], sha256=sha(data), bytes=len(data))

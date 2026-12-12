@@ -59,7 +59,8 @@ def make_intent(row, parent, prior=None):
     return dict(op=op, attempts=attempts + 1, state="COPY_INTENT", parent=parent,
                 id=row["id"], path=row["path"], lane=row.get("lane"),
                 quality=row.get("quality", "UNKNOWN"), bytes=int(row["size"]),
-                source={k: row.get(k) for k in IDENTITY + HASHES}, dispatch=_run())
+                source={k: row.get(k) for k in IDENTITY + HASHES},
+                evidence=row.get('evidence', []), dispatch=_run())
 
 
 def _finish(intent, state, reason, **details):
@@ -127,6 +128,28 @@ def _verify(d, row, intent, target, reused, require_marker=False):
                    target_id=tid, grade=grade, reused=reused, target=evidence)
 
 
+def inherit_evidence(d, row, intent):
+    # Preserve a reference even when no trustworthy interpretation is possible.
+    # Never parse the original, or infer quality from a successful transfer.
+    refs = intent.get('evidence', [])
+    if len(refs) != 1 or int(refs[0].get('size') or 0) > 65536:
+        return
+    ref = refs[0]
+    raw = d.read(ref['id'])
+    if hashlib.sha256(raw).hexdigest() != ref['sha256Checksum']:
+        intent['evidence_status'] = 'source_changed'
+        return
+    try:
+        proof = json.loads(raw)
+    except (ValueError, UnicodeError):
+        return
+    if (isinstance(proof, dict) and proof.get('raw_sha256') == row['sha256Checksum']
+            and proof.get('schema') == 'JARVIS_NATIVE_RAW_RECEIPT_V1'):
+        intent['inherited_checks'] = {key: proof.get(key) for key in
+            ('schema', 'source', 'basic_verified', 'numeric_verified', 'full_acceptance',
+             'pit_verified', 'mode', 'raw_reference', 'raw_sha256', 'previous_reference')}
+
+
 def execute(d, row, intent, recover=False):
     """Send at most one copy. Replays never send a copy, even on an empty listing."""
     intent = dict(intent)
@@ -139,6 +162,8 @@ def execute(d, row, intent, recover=False):
     uncertain = recover
     sent = False
     try:
+        if not recover and intent.get("evidence"):
+            inherit_evidence(d, row, intent)
         live = d.get(row["id"])
         if not same_source(row, live):
             return _finish(intent, "HOLD", "source_changed")

@@ -6,10 +6,12 @@ import os
 import sys
 import time
 import traceback
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
 import continuation
+import eligibility
 import inventory
 import transfer
 from drive import Drive, DriveError, FOLDER
@@ -25,8 +27,11 @@ def github(path, body=None):
                            'Accept': 'application/vnd.github+json',
                            'Content-Type': 'application/json'},
                   data=encode(body) if body else None)
-    with urlopen(req, timeout=25) as response:
-        return json.loads(response.read() or b'{}')
+    try:
+        with urlopen(req, timeout=25) as response:
+            return json.loads(response.read() or b'{}')
+    except HTTPError as error:
+        raise Hold('github_http_' + str(error.code)) from None
 
 
 def check_owner(previous, info):
@@ -95,7 +100,10 @@ def scan(j, kind, stop):
         info.update(cursor=cursor, pages=snapshot['pages'], objects=snapshot['count'],
                     done=snapshot['done'], observed_until=now())
         info['metrics'] = j.d.metrics()
-        j.save('INVENTORY_' + kind.upper(), snapshot['done'] or snapshot['pages'] % 100 == 0)
+        publish = snapshot['done'] or snapshot['pages'] - info.get('published_pages', 0) >= 90
+        if publish:
+            info['published_pages'] = snapshot['pages']
+        j.save('INVENTORY_' + kind.upper(), publish)
         print('pages', info['pages'], 'objects', info['objects'], flush=True)
 
     inventory.scan(j.d, root, kind, state, save, stop)
@@ -171,6 +179,7 @@ def run(j, mode):
             return 'INVENTORY_PAUSED' if mode == 'inspect' else 'CONTINUE'
     rows = load_scan(j, 'source')
     freeze(j, rows)
+    eligibility.bind(j, rows)
     if not j.r.get('inflight'):
         capacity(j)
     if mode == 'inspect':
@@ -191,6 +200,7 @@ def main():
                 'workflow_dispatch' and mode in ('inspect', 'migrate', 'resume'), 'entry')
         if mode != 'inspect':
             require(os.path.isfile('migration.py'), 'migration_code_required')
+            require(github('git/ref/heads/main')['object']['sha'] == info['sha'], 'main_changed')
         d = Drive()
         data = locate(d)
         cp = data[0]
