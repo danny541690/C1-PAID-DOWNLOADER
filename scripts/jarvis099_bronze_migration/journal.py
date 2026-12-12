@@ -157,8 +157,14 @@ class Journal:
     def update(self, meta, data):
         self.guard()
         item = self.d.get(meta['id'])
-        require(not item['trashed'] and not item['shared'] and item['parents'] == meta['parents']
-                and item['version'] == meta['version'], 'external_revision')
+        # Drive may advance version asynchronously after successful media writes.
+        # Only tolerate provider metadata churn on a canonical control document.
+        # The previous body, location, name, modification time and privacy must match.
+        require(not item['trashed'] and not item['shared'] and item['ownedByMe']
+                and item['capabilities']['canEdit'] and item.get('sha256Checksum')
+                and all(item[k] == meta[k] for k in
+                        ('parents', 'name', 'modifiedTime', 'sha256Checksum', 'mimeType')),
+                'external_revision')
         try:
             self.d.update(meta['id'], data, meta['mimeType'])
         except DriveError as exc:

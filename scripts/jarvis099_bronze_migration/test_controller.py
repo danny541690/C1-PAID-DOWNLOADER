@@ -38,3 +38,18 @@ class Guards(TestCase):
         with self.assertRaises(Hold):
             controller.capacity(j)
         self.assertGreater(j.r['capacity']['gap_bytes'], 0)
+
+    def test_provider_revision_churn_and_external_body(self):
+        journal = Journal.__new__(Journal)
+        journal.thread = threading.get_ident()
+        d = journal.d = Mock()
+        meta = dict(id='one', name='one', parents=['a'], version='1', shared=False,
+                    ownedByMe=True, trashed=False, mimeType='application/json', modifiedTime='t',
+                    capabilities={'canEdit': True}, sha256Checksum=controller.sha(b'old'))
+        d.get.side_effect = [dict(meta, version='2'), dict(meta, version='3',
+                             sha256Checksum=controller.sha(b'good')), dict(meta, version='4')]
+        d.read.return_value = b'good'
+        journal.update(meta, b'good')
+        with self.assertRaises(Hold):
+            journal.update(meta, b'bad')
+        self.assertEqual(d.update.call_count, 1)
