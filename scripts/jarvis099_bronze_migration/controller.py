@@ -1,0 +1,218 @@
+"""R3 controller. Public output contains only fixed codes and aggregate counts."""
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+import sys
+import time
+import traceback
+from urllib.request import Request, urlopen
+from uuid import uuid4
+
+import inventory
+import transfer
+from drive import Drive, DriveError, FOLDER
+from journal import Hold, Journal, REPO, child, encode, locate, now, require, run_info, sha
+
+WORKFLOW = 'jarvis099-bronze-migration.yml'
+DEADLINE = 305 * 60
+
+
+def github(path, body=None):
+    req = Request('https://api.github.com/repos/' + REPO + '/' + path,
+                  headers={'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
+                           'Accept': 'application/vnd.github+json',
+                           'Content-Type': 'application/json'},
+                  data=encode(body) if body else None)
+    with urlopen(req, timeout=25) as response:
+        return json.loads(response.read() or b'{}')
+
+
+def check_owner(previous, info):
+    # Fixed Actions concurrency serializes this entry. A heartbeat by itself
+    # never grants permission to take over another execution.
+    if not previous:
+        return
+    require(previous['repo'] == REPO and int(previous['run_id']) > 0, 'previous_owner')
+    old = github(f"actions/runs/{int(previous['run_id'])}/attempts/{int(previous['attempt'])}")
+    require(old['status'] == 'completed' and old['id'] == previous['run_id']
+            and old['run_attempt'] == previous['attempt'], 'previous_owner_unconfirmed')
+
+
+def review_pilots(j):
+    if j.r.get('pilots'):
+        return j.r['pilots']
+    verified = []
+    for old in j.cp['receipts']:
+        path = old['path'].split('/')
+        src, dst = j.cp['source_root_id'], j.cp['target_root_id']
+        for segment in path[:-1]:
+            src = child(j.d, src, segment)['id']
+            dst = child(j.d, dst, segment)['id']
+        obj = child(j.d, src, path[-1])
+        row = dict(obj, path=old['path'], lane=old['source'], quality=old['source_quality'])
+        receipt = transfer.pilot(j.d, row, dst, old)
+        require(receipt['state'] == 'VERIFIED', 'pilot_changed')
+        verified.append(receipt)
+    require(len({v['id'] for v in verified}) == 2, 'pilot_duplicate')
+    j.r['pilots'] = verified
+    j.r['counts'] = dict(verified=2, copied=0, reused=2, bytes=sum(v['bytes'] for v in verified),
+                         failed=0, hold=0, pending=None)
+    return verified
+
+
+def probe(j):
+    # A private synthetic fixture doubles as a permanent preflight receipt.
+    # Its copy is outside both the market manifest and the source hierarchy.
+    if j.r.get('probe'):
+        return
+    value = encode(dict(type='marker-probe', origin=j.info, fixture=True))
+    op = sha(value)
+    ref = j.d.create(j.folder, 'probe-' + uuid4().hex + '.json', value)
+    require(j.d.read(ref['id']) == value, 'probe_read')
+    dest = j.d.copy(ref['id'], j.folder, 'probe-copy-' + op + '.json', op)
+    live = j.d.get(dest['id'])
+    require(live['parents'] == [j.folder] and not live['shared']
+            and live.get('appProperties', {}).get('r3op') == op
+            and j.d.read(dest['id']) == value, 'probe_marker')
+    j.r['probe'] = dict(id=ref['id'], target_id=dest['id'], hash=op, run=j.info)
+
+
+def scan(j, kind, stop):
+    info = j.r.setdefault('scans', {}).setdefault(kind, {'started': now(), 'parts': []})
+    if info.get('done'):
+        return
+    state = j.load(info['cursor']) if info.get('cursor') else {}
+    root = j.cp[kind.split('_')[0] + '_root_id']
+
+    def save(rows, snapshot):
+        refs = []
+        for i in range(0, len(rows), 2000):
+            refs.append(j.blob(kind, rows[i:i+2000]))
+        cursor = j.blob('cursor-' + kind, snapshot)
+        info['parts'].extend(refs)
+        info.update(cursor=cursor, pages=snapshot['pages'], objects=snapshot['count'],
+                    done=snapshot['done'], observed_until=now())
+        info['metrics'] = j.d.metrics()
+        j.save('INVENTORY_' + kind.upper(), snapshot['done'] or snapshot['pages'] % 100 == 0)
+        print('pages', info['pages'], 'objects', info['objects'], flush=True)
+
+    inventory.scan(j.d, root, kind, state, save, stop)
+
+
+def load_scan(j, kind):
+    info = j.r['scans'][kind]
+    require(info['done'], 'incomplete_manifest')
+    rows = []
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for batch in pool.map(j.load, info['parts']):
+            rows.extend(batch)
+    require(len(rows) == info['objects'], 'manifest_size')
+    return rows
+
+
+def freeze(j, rows):
+    if j.cp.get('source_snapshot_manifest'):
+        require(j.cp['source_snapshot_manifest']['sha256'] ==
+                sha(encode(j.r['scans']['source']['parts'])), 'manifest_pin')
+        return
+    expected = [r for r in rows if r['category'] == 'original']
+    index = {r['id']: r for r in expected}
+    for old in j.r['pilots']:
+        row = index.get(old['id'])
+        require(row and old['path'] == row['path'] and transfer.same_source(old['source'], row),
+                'pilot_snapshot_drift')
+    manifest = j.r['scans']['source']
+    j.cp['source_snapshot_manifest'] = dict(sha256=sha(encode(manifest['parts'])),
+        index='r3.scans.source.parts', observed_from=manifest['started'],
+        observed_until=manifest['observed_until'], immutable=True)
+    j.cp['total_eligible_original_files'] = len(expected)
+    j.r['scope'] = dict(categories=dict(Counter(r['category'] for r in rows)),
+                        lanes=dict(Counter(r['lane'] for r in expected)),
+                        bytes=sum(int(r['size']) for r in expected),
+                        duplicate_or_unsafe=len(inventory.ambiguous(rows)))
+    j.r['counts']['pending'] = len(expected) - len(j.r['pilots'])
+    j.save('BASELINE_FROZEN')
+
+
+def capacity(j):
+    q = j.d.about()
+    require(q.get('usage') is not None, 'storage_usage_unknown')
+    free = int(q['limit']) - int(q['usage']) if q.get('limit') else None
+    needed = j.r['scope']['bytes'] - j.r['counts']['bytes']
+    # Drive omits limit for unlimited accounts. Never infer unlimited on missing usage.
+    reserve = max(100_000_000, j.cp['total_eligible_original_files'] * 4096)
+    gap = 0 if free is None else max(0, needed + reserve - free)
+    j.r['capacity'] = dict(checked=now(), free_bytes=free, required_bytes=needed,
+                           evidence_reserve=reserve, gap_bytes=gap)
+    require(not gap, 'storage_shortfall')
+
+
+def run(j, mode):
+    stop = lambda: time.monotonic() - j.start > DEADLINE
+    j.r.update(blockers=[], next='read back pilots and freeze private manifest')
+    j.r['quota_at_start'] = j.d.about()
+    review_pilots(j)
+    probe(j)
+    j.r['history'] = j.blob('run', dict(run=j.info, previous=j.r.get('history'),
+                                       prior_revision=j.cp['revision'], probe=j.r['probe']))
+    j.save('PREFLIGHT_VERIFIED')
+    for kind in ('source', 'target'):
+        scan(j, kind, stop)
+        if not j.r['scans'][kind].get('done'):
+            return 'INVENTORY_PAUSED'
+    rows = load_scan(j, 'source')
+    freeze(j, rows)
+    capacity(j)
+    if mode == 'inspect':
+        j.r['next'] = 'migrate after preflight and integrated regressions'
+        return 'INSPECTED'
+    from migration import migrate
+    return migrate(j, rows, stop)
+
+
+def main():
+    j = None
+    phase = 'bootstrap'
+    try:
+        info = run_info()
+        mode = info['mode']
+        require(info['branch'] == 'main' and info['workflow_sha'] == info['sha']
+                and os.getenv('GITHUB_REPOSITORY') == REPO and os.getenv('GITHUB_EVENT_NAME') ==
+                'workflow_dispatch' and mode in ('inspect', 'migrate', 'resume'), 'entry')
+        if mode != 'inspect':
+            require(os.path.isfile('migration.py'), 'migration_code_required')
+        d = Drive()
+        data = locate(d)
+        cp = data[0]
+        prev = cp.get('r3', {})
+        if cp.get('production_migration_complete') or (mode == 'resume' and
+                (not prev.get('enabled') or not prev.get('continuation'))):
+            print('No eligible work')
+            return 0
+        phase = 'owner'
+        check_owner(prev.get('owner'), info)
+        phase = 'private_journal'
+        j = Journal(d, info, data)
+        phase = 'execute'
+        status = run(j, mode)
+        j.save(status)
+        return 0
+    except Exception as exc:
+        # Neither provider messages, tracebacks, response bodies nor paths go to Actions.
+        reason = (exc.reason if isinstance(exc, DriveError) else
+                  str(exc) if isinstance(exc, Hold) else type(exc).__name__)
+        frames = [(os.path.basename(t.filename), t.lineno) for t in traceback.extract_tb(exc.__traceback__)]
+        print('R3 stopped', phase, reason, 'line', frames[-1][1] if frames else 0, flush=True)
+        if j is not None:
+            try:
+                j.r.update(blockers=[reason], next='review HOLD and resume durable checkpoint',
+                           failure=dict(phase=phase, reason=reason, frames=frames, run=j.info))
+                j.save('HOLD')
+            except Exception:
+                print('State write not confirmed. Recover from the last verified checkpoint.')
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())
