@@ -1,0 +1,37 @@
+name: JARVIS archive capacity audit
+run-name: Read source archives and record expanded capacity
+on:
+  push:
+    branches: ['audit/bronze-capacity-20261213']
+    paths:
+      - '.github/workflows/jarvis099-capacity-audit.yml'
+      - 'scripts/jarvis099_bronze_migration/capacity_audit.py'
+      - 'scripts/jarvis099_bronze_migration/test_capacity_audit.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: fd-bronze-capacity-audit-20261213
+  cancel-in-progress: false
+jobs:
+  audit:
+    if: github.repository == 'danny541690/C1-PAID-DOWNLOADER' && github.ref == 'refs/heads/audit/bronze-capacity-20261213'
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Validate archive audit behavior
+        working-directory: scripts/jarvis099_bronze_migration
+        run: python3 -m unittest -v test_capacity_audit
+      - name: Read originals and save private capacity evidence
+        working-directory: scripts/jarvis099_bronze_migration
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+        run: python3 capacity_audit.py
