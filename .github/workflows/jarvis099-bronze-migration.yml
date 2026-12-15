@@ -1,46 +1,58 @@
-name: JARVIS 0.99 Bronze migration
-run-name: Bronze / ${{ inputs.mode }}
+name: JARVIS 0.99 Bronze QA003
+run-name: QA003 Bronze audit only
 on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Explicit task mode
         type: choice
+        description: Explicit read and recovery mode
         required: true
-        default: inspect
-        options: [inspect, migrate, resume, plan-repair41, repair41, resume-repair41, publish-only]
-concurrency:
-  group: fd-bronze-mig-001
-  cancel-in-progress: false
+        default: bronze-only
+        options: [bronze-only]
 permissions:
   contents: read
   actions: write
+concurrency:
+  group: fd-bronze-qa-003
+  cancel-in-progress: false
 jobs:
-  controller:
-    if: github.repository == 'danny541690/C1-PAID-DOWNLOADER' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+  audit:
+    if: github.repository == 'danny541690/C1-PAID-DOWNLOADER' && github.ref == 'refs/heads/codex/bronze-qa-003' && github.event_name == 'workflow_dispatch' && inputs.mode == 'bronze-only'
+    runs-on: ubuntu-24.04
     timeout-minutes: 340
     env:
       PYTHONDONTWRITEBYTECODE: '1'
+      WORKFLOW_SHA: ${{ github.workflow_sha }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Check revision and isolated regression suite
-        working-directory: scripts/jarvis099_bronze_migration
+          fetch-depth: 2
+      - name: Verify parent, unchanged reader and offline suites
         run: |
+          set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test -s controller.py
-          test -f test_controller.py
-          python3 -m unittest discover -p 'test_*.py'
-      - name: Run single publisher and bounded workers
-        working-directory: scripts/jarvis099_bronze_migration
+          test "$GITHUB_SHA" = "$WORKFLOW_SHA"
+          test "$(git rev-parse HEAD^)" = 0068c603d8fb71832b9b5bfeb808c83c602e8501
+          test "$(git rev-parse HEAD:scripts/jarvis099_bronze_migration)" = "$(git rev-parse HEAD^:scripts/jarvis099_bronze_migration)"
+          (cd scripts/jarvis099_bronze_migration && python3 -B -m unittest discover -p 'test_*.py')
+          python3 -B -m unittest discover -s bronzeqa_tests -p 'test_*.py'
+      - name: Verify Bronze and save private receipts
+        id: review
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          FINMIND_BACKER_TOKEN: ${{ secrets.FINMIND_BACKER_TOKEN }}
+          QA_MODE: ${{ inputs.mode }}
+        run: python3 -B -m bronzeqa.runner
+      - name: Continue verified checkpoint on identical revision
+        if: steps.review.outputs.continue == 'yes'
+        env:
           GH_TOKEN: ${{ github.token }}
-          R3_MODE: ${{ inputs.mode }}
-          WORKFLOW_SHA: ${{ github.workflow_sha }}
-        run: python3 controller.py
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/codex/bronze-qa-003" --jq '.object.sha')" = "$GITHUB_SHA"
+          gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/jarvis099-bronze-migration.yml/dispatches" \
+            -f ref=codex/bronze-qa-003 -f 'inputs[mode]=bronze-only' --silent
