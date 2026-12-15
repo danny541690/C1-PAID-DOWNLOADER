@@ -22,6 +22,7 @@ def inputs(d,root,y):
         require(source['parents']==[yr['id']] and source['mimeType']==FOLDER,'source')
         for month in d.children(source['id']):
             if not re.fullmatch(str(y)+r'-(0[1-9]|1[0-2])',month['name']):continue
+            if y==2000 and s=='FinMind_Backer' and month['name']=='2000-06':continue
             if y>=2005 and month['name'][-2:] not in ('01','03','09','12'):continue
             require(month['parents']==[source['id']] and month['mimeType']==FOLDER,'month')
             entries.append((s,month))

@@ -25,13 +25,13 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           ref: ${{ github.sha }}
           persist-credentials: false
       - name: Verify unchanged Bronze reader
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 0068c603d8fb71832b9b5bfeb808c83c602e8501
+          test "$(git rev-parse HEAD^^)" = 0068c603d8fb71832b9b5bfeb808c83c602e8501
           test "$(git rev-parse HEAD:scripts/jarvis099_bronze_migration)" = bfeafdc6b58df8165db3e28f11315e4a62095b76
           cd scripts/jarvis099_bronze_migration
           python3 -B -m unittest discover -p 'test_*.py'
