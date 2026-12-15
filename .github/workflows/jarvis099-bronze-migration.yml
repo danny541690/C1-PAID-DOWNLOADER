@@ -8,7 +8,7 @@ on:
         type: choice
         required: true
         default: inspect
-        options: [inspect, migrate, resume, plan-repair41]
+        options: [inspect, migrate, resume, plan-repair41, repair41, resume-repair41, publish-only]
 concurrency:
   group: fd-bronze-mig-001
   cancel-in-progress: false

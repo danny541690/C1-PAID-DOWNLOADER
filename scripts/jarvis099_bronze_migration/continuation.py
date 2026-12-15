@@ -10,6 +10,8 @@ def signature(r):
 
 def allowed(cp, info):
     r = cp.get('r3', {})
+    if 'repair41' in r:
+        return False  # Never fall back to ordinary R3 scheduling.
     if info['mode'] == 'inspect':
         return not r.get('enabled') and not cp.get('production_migration_complete')
     if info['mode'] == 'migrate':
@@ -72,3 +74,20 @@ def index_success(j):
                     previous['task'] == TASK and previous['evidence'] == approved['evidence']
                     and previous['repo'] == REPO, 'index_content_conflict')
         j.r.setdefault('success_indexes', {})[kind] = dict(id=found[0]['id'], sha256=sha(data))
+
+
+def enqueue_repair(j, github, workflow):
+    """One explicit resume, on the same revision and repair phase only."""
+    from plan41 import head
+    s = j.r['repair41']
+    require(s['phase'] in ('repair','audit') and s['sha'] == j.info['sha']
+            and not s.get('inflight') and not j.cp.get('production_migration_complete')
+            and github('git/ref/heads/main')['object']['sha'] == s['sha'], 'repair_ineligible')
+    path = f'actions/workflows/{workflow}'
+    for status in ('queued', 'pending', 'waiting', 'requested', 'in_progress'):
+        runs = github(f'{path}/runs?status={status}&per_page=100')['workflow_runs']
+        require(all(item['id'] == j.info['run_id'] for item in runs), 'other_run_queued')
+    s['continuation'] = dict(previous=j.info, ledger_head=head(j.r),
+                             **{k:s[k] for k in ('sha','phase','plan_hash','round','plan')})
+    j.persist41('CONTINUE')
+    github(path + '/dispatches', {'ref':'main','inputs':{'mode':'resume-repair41'}})

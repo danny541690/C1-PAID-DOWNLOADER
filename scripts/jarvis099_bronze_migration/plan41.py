@@ -162,6 +162,9 @@ def observe(j, case):
     if obs['decision'] != 'BLOCKED' and (obs['parent'] != case['parent'] or
             obs['op'] != transfer._op(case['source'], case['parent'])):
         obs.update(decision='BLOCKED', reason='canonical_parent_changed')
+    if obs['decision'] == 'BLOCKED':
+        for k in ('target_id','grade','target'):
+            obs.pop(k, None)
     return obs
 
 
@@ -185,7 +188,7 @@ def preview(j, b):
         checks = pool.map(lambda case: observe(j, case), b['cases'].values())
         for (key, case), obs in zip(b['cases'].items(), checks):
             if not visible:
-                obs.update(decision='BLOCKED', reason='marker_not_visible')
+                obs = dict(decision='BLOCKED', reason='marker_not_visible', observed=obs)
             op = case['original'].get('op')
             if obs.get('parent') == case['parent'] and obs.get('op') == transfer._op(case['source'],case['parent']):
                 op = obs['op']

@@ -196,7 +196,8 @@ class Journal:
         c, r, st = self.cp, self.r, self.state
         counts = r.get('counts', {})
         total, verified = c['total_eligible_original_files'], counts.get('verified', 0)
-        c.update(status=status, execution='R3_GITHUB_CONTROLLER', revision=c['revision'] + 1,
+        c.update(status=status, execution=('R41_GITHUB_CONTROLLER' if 'repair41' in r else 'R3_GITHUB_CONTROLLER'),
+                 revision=c['revision'] + 1,
                  full_copy_progress_percent=(100.0 * verified / total if total else None),
                  production_migration_complete=(status == 'RECONCILED'), updated_utc=now(),
                  blockers=r.get('blockers', []), next_actions=[r.get('next', status)])

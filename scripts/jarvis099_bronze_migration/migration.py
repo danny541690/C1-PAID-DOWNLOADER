@@ -83,6 +83,10 @@ class Folders:
 
 
 def load_ledger(j):
+    if 'repair41' in j.r:
+        import plan41
+        import repair41
+        return repair41.replay(j, plan41.read_base(j)).latest
     # Never reconstruct a copy permission from a missing or corrupt ledger.
     latest = {item['id']: item for item in j.r['pilots']}
     refs = []

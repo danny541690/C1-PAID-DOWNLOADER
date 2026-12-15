@@ -51,6 +51,7 @@ def _call(out, phase, fn, *args):
         event.update(http=None if local else exc.code or None, reason=exc.reason,
                      limited=exc.limited, hard=exc.hard, transient=exc.transient)
         raise
+    event['http'] = getattr(getattr(fn,'__self__',None), 'last_status', None)
     event['ok'] = True
     return value
 
@@ -128,6 +129,9 @@ def _fingerprint(d, out, row, item, side):
     after = _call(out, side + '_stable', d.get, item['id'])
     _check(transfer.same_source(item, after) and _private(after)
            and all(not after.get(k) or after[k] == row[k] for k in transfer.HASHES), reason)
+    if source:
+        out[side + '_stream_sha256'] = sha(body)
+        out[side + '_stream_md5'] = hashlib.md5(body).hexdigest()
     if not source:
         _check((after.get('appProperties') or {}).get('r3op') == out['op'], 'marker_conflict')
     return 'STREAM_SHA256_SIZE'

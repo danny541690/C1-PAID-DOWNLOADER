@@ -198,7 +198,8 @@ def main():
         mode = info['mode']
         require(info['branch'] == 'main' and info['workflow_sha'] == info['sha']
                 and os.getenv('GITHUB_REPOSITORY') == REPO and os.getenv('GITHUB_EVENT_NAME') ==
-                'workflow_dispatch' and mode in ('inspect', 'migrate', 'resume', 'plan-repair41'), 'entry')
+                'workflow_dispatch' and mode in ('inspect', 'migrate', 'resume', 'plan-repair41',
+                'repair41', 'resume-repair41', 'publish-only'), 'entry')
         if mode != 'inspect':
             require(os.path.isfile('migration.py'), 'migration_code_required')
             require(github('git/ref/heads/main')['object']['sha'] == info['sha'], 'main_changed')
@@ -212,6 +213,12 @@ def main():
             phase = 'read_only'
             plan41.plan(d, data, info)
             return 0
+        if mode in ('repair41', 'resume-repair41', 'publish-only'):
+            import repair41
+            phase = 'repair41'
+            check_owner(prev['owner'],info)
+            # Keep j unset here. A failure must never invoke the R3 HOLD writer.
+            return repair41.run(d,data,info,github,WORKFLOW,capacity,DEADLINE)
         require('repair41' not in prev and not (prev.get('audit') and cp['status'] == 'PARTIAL_HOLD'),
                 'repair_route_required')
         if not continuation.allowed(cp, info):
@@ -246,7 +253,7 @@ def main():
         reason = (exc.reason if isinstance(exc, DriveError) else
                   str(exc) if isinstance(exc, Hold) else type(exc).__name__)
         frames = [(os.path.basename(t.filename), t.lineno) for t in traceback.extract_tb(exc.__traceback__)]
-        print('R3 stopped', phase, reason, 'line', frames[-1][1] if frames else 0, flush=True)
+        print('Controller stopped', phase, reason, 'frame', frames[-2:], flush=True)
         if j is not None:
             try:
                 j.r.pop('continuation', None)

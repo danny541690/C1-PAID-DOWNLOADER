@@ -23,3 +23,24 @@ A legacy controller lost checkpoint listings on broken pipes. This client resets
 Run `python3 -B -m unittest discover` from this directory for isolated fixtures, including two-runner recovery, delayed list visibility, source mutation and conflict tests. Never put private fixtures or provider errors in public logs or artifacts.
 
 A preflight observation can contain older native binaries with the `.raw` suffix. Before the first transfer, eligibility includes existing files whose native naming convention binds a matching provider SHA-256. Adjacent receipt files are tracked separately by ID, revision and content digest. Known quality flags are inherited only from a matching receipt. The inspection counts and observed manifest remain available, and the bound selection is checked on every resume. No format transformation is performed.
+
+### R4.1 bounded repair
+
+Use the existing main-branch dispatch and its single concurrency group. Every mode
+checks the owner attempt and the pinned R3 controls. No scheduled or push entry.
+
+* `plan-repair41` reads the private frozen scope, complete receipt chain, live
+  permissions, app marker and paginated candidates. The draft stays in memory.
+* `repair41` revalidates the draft, checks the private fixed-ID fixture and then
+  admits one immutable execution plan. The original unresolved copy is read-only.
+* `resume-repair41` replays that plan and its exact implementation. Recovery
+  reconciles a spent reservation without sending it again. Each new POST needs
+  a new durable reservation with the same destination ID. Three is the lifetime cap.
+* `publish-only` validates the ledger and generation proof and rebuilds only
+  missing projections. The matching immutable readback receipt acknowledges
+  publication. A completed controller can report PARTIAL_HOLD for the data.
+
+R3 ledger pages and tail prefix remain immutable. R4.1 batches extend the same
+tail. Reconstruct the protected mapping in ascending source ID order from the
+prefix and frozen source rows, using SHA-256 over the canonical JSON lines
+described in the plan. All private references and observations stay on Drive.
