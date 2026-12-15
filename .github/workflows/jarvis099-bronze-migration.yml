@@ -8,7 +8,7 @@ on:
         type: choice
         required: true
         default: inspect
-        options: [inspect, migrate, resume, plan-repair41, repair41, resume-repair41, publish-only]
+        options: [inspect, migrate, resume, plan-repair41, repair41, resume-repair41, publish-only, qa-read]
 concurrency:
   group: fd-bronze-mig-001
   cancel-in-progress: false
@@ -16,6 +16,31 @@ permissions:
   contents: read
   actions: write
 jobs:
+  evidence:
+    if: github.repository == 'danny541690/C1-PAID-DOWNLOADER' && github.ref == 'refs/heads/codex/qa002-readonly-20261215' && github.event_name == 'workflow_dispatch' && inputs.mode == 'qa-read' && github.run_attempt == '1'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify unchanged Bronze reader
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = 0068c603d8fb71832b9b5bfeb808c83c602e8501
+          test "$(git rev-parse HEAD:scripts/jarvis099_bronze_migration)" = bfeafdc6b58df8165db3e28f11315e4a62095b76
+          cd scripts/jarvis099_bronze_migration
+          python3 -B -m unittest discover -p 'test_*.py'
+      - name: Read scoped inputs and verify private evidence
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+        run: python3 -I -B scripts/market_review.py
   controller:
     if: github.repository == 'danny541690/C1-PAID-DOWNLOADER' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
