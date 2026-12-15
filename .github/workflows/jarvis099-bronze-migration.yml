@@ -8,7 +8,7 @@ on:
         type: choice
         required: true
         default: inspect
-        options: [inspect, migrate, resume, plan-repair41, repair41, resume-repair41, publish-only]
+        options: [inspect, migrate, resume, plan-repair41, repair41, resume-repair41, publish-only, isolated-review]
 concurrency:
   group: fd-bronze-mig-001
   cancel-in-progress: false
@@ -44,3 +44,57 @@ jobs:
           R3_MODE: ${{ inputs.mode }}
           WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: python3 controller.py
+  isolated-review:
+    if: github.repository == 'danny541690/C1-PAID-DOWNLOADER' && github.ref == 'refs/heads/codex/case41-isolated-20261215' && github.event_name == 'workflow_dispatch' && inputs.mode == 'isolated-review' && github.run_attempt == '1'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify original reader and isolated tests
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = 0068c603d8fb71832b9b5bfeb808c83c602e8501
+          test "$(git rev-parse HEAD:scripts/jarvis099_bronze_migration)" = bfeafdc6b58df8165db3e28f11315e4a62095b76
+          cd scripts/jarvis099_bronze_migration
+          python3 -B -m unittest discover -p 'test_*.py'
+      - name: Read canonical chain and verify pinned private package
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+        run: |
+          umask 077
+          python3 -I -B scripts/isolated_compare.py prepare
+      - name: Test reviewed module without credentials
+        run: |
+          umask 077
+          cd "$RUNNER_TEMP/single-review/input"
+          python3 -B -m unittest test_case41 >/dev/null 2>&1
+          python3 -I -B check_case41.py --out ../offline >/dev/null 2>&1
+      - name: One isolated authenticated comparison
+        env:
+          FINMIND_BACKER_TOKEN: ${{ secrets.FINMIND_BACKER_TOKEN }}
+        run: |
+          umask 077
+          cd "$RUNNER_TEMP/single-review/input"
+          echo '9660905a8aa1b9ca207ee8e98a2c530ae3f080af0ea00ce6f8192916c208f6d2  check_case41.py' | sha256sum --check --status
+          result=0
+          python3 -I -B check_case41.py --fetch --out ../one_day >/dev/null 2>&1 || result=$?
+          printf '%s\n' "$result" > ../exit.txt
+      - name: Read back private output only
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+        run: |
+          umask 077
+          python3 -I -B scripts/isolated_compare.py archive
+          test "$(cat "$RUNNER_TEMP/single-review/exit.txt")" != 2
