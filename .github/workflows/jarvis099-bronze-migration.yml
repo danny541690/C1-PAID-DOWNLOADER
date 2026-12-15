@@ -1,5 +1,5 @@
-name: JARVIS 0.99 Bronze migration R3
-run-name: Bronze R3 / ${{ inputs.mode }}
+name: JARVIS 0.99 Bronze migration
+run-name: Bronze / ${{ inputs.mode }}
 on:
   workflow_dispatch:
     inputs:
@@ -8,7 +8,7 @@ on:
         type: choice
         required: true
         default: inspect
-        options: [inspect, migrate, resume]
+        options: [inspect, migrate, resume, plan-repair41]
 concurrency:
   group: fd-bronze-mig-001
   cancel-in-progress: false

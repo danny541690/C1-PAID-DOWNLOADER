@@ -140,6 +140,11 @@ def quarantine(row, reason, prior=None):
 def commit(j, latest, results, status, **extra):
     """Receipt chunks are immutable. Advance the published cursor only after readback."""
     r = j.r
+    require('repair41' not in r and len({x['id'] for x in results}) == len(results), 'receipt_scope')
+    for row in results:
+        old = latest.get(row['id'])
+        require((not old or old['state'] not in TERMINAL) and
+                (old or {}).get('attempts', 0) <= row['attempts'] <= 3, 'ledger_transition')
     batch = dict(run=j.info, intent=r.get('inflight'), receipts=results, ended=now(), **extra)
     ref = j.blob('receipts', batch)
     tail = r.get('ledger_tail', []) + [ref]

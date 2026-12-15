@@ -42,7 +42,8 @@ def check_owner(previous, info):
     require(previous['repo'] == REPO and int(previous['run_id']) > 0, 'previous_owner')
     old = github(f"actions/runs/{int(previous['run_id'])}/attempts/{int(previous['attempt'])}")
     require(old['status'] == 'completed' and old['id'] == previous['run_id']
-            and old['run_attempt'] == previous['attempt'], 'previous_owner_unconfirmed')
+            and old['run_attempt'] == previous['attempt']
+            and ('sha' not in previous or old['head_sha'] == previous['sha']), 'previous_owner_unconfirmed')
 
 
 def review_pilots(j):
@@ -197,7 +198,7 @@ def main():
         mode = info['mode']
         require(info['branch'] == 'main' and info['workflow_sha'] == info['sha']
                 and os.getenv('GITHUB_REPOSITORY') == REPO and os.getenv('GITHUB_EVENT_NAME') ==
-                'workflow_dispatch' and mode in ('inspect', 'migrate', 'resume'), 'entry')
+                'workflow_dispatch' and mode in ('inspect', 'migrate', 'resume', 'plan-repair41'), 'entry')
         if mode != 'inspect':
             require(os.path.isfile('migration.py'), 'migration_code_required')
             require(github('git/ref/heads/main')['object']['sha'] == info['sha'], 'main_changed')
@@ -205,6 +206,14 @@ def main():
         data = locate(d)
         cp = data[0]
         prev = cp.get('r3', {})
+        if mode == 'plan-repair41':
+            import plan41
+            check_owner(prev['owner'], info)
+            phase = 'read_only'
+            plan41.plan(d, data, info)
+            return 0
+        require('repair41' not in prev and not (prev.get('audit') and cp['status'] == 'PARTIAL_HOLD'),
+                'repair_route_required')
         if not continuation.allowed(cp, info):
             print('No eligible work')
             return 0

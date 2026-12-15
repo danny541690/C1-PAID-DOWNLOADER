@@ -32,6 +32,7 @@ GLOBAL = {"storageQuotaExceeded", "dailyLimitExceeded", "dailyLimitExceededUnreg
 KNOWN = GLOBAL | RATE | {"notFound", "insufficientFilePermissions", "forbidden",
                          "cannotCopyFile", "fileNotDownloadable", "domainPolicy",
                          "teamDriveFileLimitExceeded", "numChildrenInNonRootLimitExceeded",
+                         "alreadyExists", "fileAlreadyExists", "conflict", "invalidPageToken",
                          "badRequest", "backendError", "internalError", "invalid"}
 
 
@@ -150,6 +151,8 @@ class Drive:
         try:
             conn.request(method, path, body=body, headers=headers)
             with conn.getresponse() as response:
+                if host == "www.googleapis.com":
+                    self._sessions.status = response.status
                 if response.status not in (200, 201):
                     reason = _reason(response.read(16384))
                     delay = _retry_after(response.getheader("Retry-After"))
@@ -181,12 +184,15 @@ class Drive:
         if mime:
             headers["Content-Type"] = mime
         if not oauth:
+            self._sessions.status = None
             headers["Authorization"] = "Bearer " + self._token()
+        # Allocation and copy each have one network attempt. Token exchange is
+        # separate from read retries and never wraps a write.
+        limit = 3 if oauth or (method == "GET" and path != FILES + "/generateIds") else 1
         if params:
             path += "?" + urlencode(params)
-        # Token exchange is separate from read retries and never wraps a write.
-        limit = 3 if method == "GET" or oauth else 1
         for index in range(limit):
+            self._sessions.status = None
             start = self._slot()
             try:
                 result = self._once(host, method, path, body, headers, mode)
@@ -209,6 +215,11 @@ class Drive:
                 with self._gate:
                     self._latencies.append(time.monotonic() - start)
                 return result
+
+    @property
+    def last_status(self):
+        """Last Drive HTTP response code on this thread, excluding OAuth."""
+        return getattr(self._sessions, "status", None)
 
     def about(self):
         return self._send("GET", "/drive/v3/about", {"fields": "storageQuota"})["storageQuota"]
@@ -251,6 +262,26 @@ class Drive:
     def copy(self, source_id, parent, name, op):
         path = FILES + "/" + quote(source_id, safe="") + "/copy"
         metadata = {"parents": [parent], "name": name, "appProperties": {"r3op": op}}
+        return self._send("POST", path, {"fields": FIELDS},
+                          json.dumps(metadata).encode(), "application/json")
+
+    def generate_ids(self, n):
+        if type(n) is not int or not 1 <= n <= 1000:
+            raise ValueError("invalid_id_count")
+        ids = self._send("GET", FILES + "/generateIds",
+                         {"count": n, "space": "drive", "type": "files", "fields": "ids"}).get("ids")
+        if (not isinstance(ids, list) or len(ids) != n
+                or not all(isinstance(i, str) and i.strip() for i in ids) or len(set(ids)) != n):
+            raise ValueError("invalid_generated_ids")
+        return ids
+
+    def copy_fixed(self, source_id, parent, name, op, reserved_id):
+        if (not all(isinstance(i, str) and i.strip() for i in (source_id, parent, name, op, reserved_id))
+                or reserved_id in (source_id, parent)):
+            raise ValueError("invalid_fixed_copy")
+        path = FILES + "/" + quote(source_id, safe="") + "/copy"
+        metadata = {"id": reserved_id, "parents": [parent], "name": name,
+                    "appProperties": {"r3op": op}}
         return self._send("POST", path, {"fields": FIELDS},
                           json.dumps(metadata).encode(), "application/json")
 
