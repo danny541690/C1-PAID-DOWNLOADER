@@ -1,23 +1,23 @@
-name: JARVIS 0.99 Bronze QA004
-run-name: QA004 Bronze ${{ inputs.mode }}
+name: JARVIS 0.99 Bronze QA005
+run-name: QA005 Bronze ${{ inputs.mode }}
 on:
   workflow_dispatch:
     inputs:
       mode:
         type: choice
-        description: Consume new QA003 receipts or explicitly start a follow-up round
+        description: Replay frozen evidence and isolate candidates only
         required: true
-        default: repair-only
-        options: [repair-only, next-round]
+        default: evidence-only
+        options: [evidence-only]
 permissions:
   contents: read
-  actions: write
+  actions: read
 concurrency:
-  group: fd-bronze-qa-004
+  group: fd-bronze-qa-005
   cancel-in-progress: false
 jobs:
   repair:
-    if: github.repository == 'danny541690/C1-PAID-DOWNLOADER' && github.ref == 'refs/heads/codex/bronze-qa-004' && github.event_name == 'workflow_dispatch' && (inputs.mode == 'repair-only' || inputs.mode == 'next-round')
+    if: github.repository == 'danny541690/C1-PAID-DOWNLOADER' && github.ref == 'refs/heads/codex/bronze-qa-005' && github.event_name == 'workflow_dispatch' && inputs.mode == 'evidence-only'
     runs-on: ubuntu-24.04
     timeout-minutes: 340
     env:
@@ -29,18 +29,18 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 2
-      - name: Verify pinned QA003 parent and test offline
+      - name: Verify pinned QA004 parent and test offline
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$WORKFLOW_SHA" = "$GITHUB_SHA"
-          test "$(git show -s --format=%P HEAD)" = 0dbbe86ca5eadb96b14ad3731df20be21ab7ab19
+          test "$(git show -s --format=%P HEAD)" = f648e4ae31302c7310ed2617e65a81da13c6698d
           python3 -I -B - <<'PY'
           import re,subprocess
           diff = subprocess.check_output(["git","diff","--no-renames","--name-status","-z","HEAD^","HEAD"]).decode().split("\0")[:-1]
-          allowed = r"(?:bronzeqa/repair|bronzeqa_tests/test_repair)[a-z0-9_]*[.]py"
+          allowed = r"(?:bronzeqa/qa005|bronzeqa_tests/test_qa005)[.]py"
           wf = ".github/workflows/jarvis099-bronze-migration.yml"
-          if len(diff)%2 or not {"bronzeqa/repair_runner.py",wf}.issubset(diff[1::2]):
+          if len(diff)%2 or not {"bronzeqa/qa005.py",wf}.issubset(diff[1::2]):
               raise SystemExit("unexpected patch")
           for op,path in zip(diff[::2],diff[1::2]):
               if (op=="M" and path==wf) or (op=="A" and re.fullmatch(allowed,path)):
@@ -56,13 +56,4 @@ jobs:
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
           QA_MODE: ${{ inputs.mode }}
-        run: python3 -B -m bronzeqa.repair_runner
-      - name: Resume only a verified checkpoint on this commit
-        if: success() && steps.correction.outputs.continue == 'yes'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/codex/bronze-qa-004" --jq '.object.sha')" = "$GITHUB_SHA"
-          gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/jarvis099-bronze-migration.yml/dispatches" \
-            -f ref=codex/bronze-qa-004 -f 'inputs[mode]=repair-only' --silent
+        run: python3 -B -m bronzeqa.qa005
