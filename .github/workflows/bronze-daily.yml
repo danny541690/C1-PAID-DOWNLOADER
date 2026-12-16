@@ -1,0 +1,47 @@
+name: Bronze Daily 001
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Test locally or process admitted Bronze gaps
+        required: true
+        type: choice
+        options: [check, update]
+        default: check
+  schedule:
+    - cron: '37 14 * * *'
+permissions:
+  contents: read
+concurrency:
+  group: jarvis-099-bronze-daily
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    if: github.repository == 'danny541690/C1-PAID-DOWNLOADER'
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest bronze_daily.test_pilot bronze_daily.test_daily
+  daily:
+    needs: verify
+    if: github.ref == 'refs/heads/main' && github.run_attempt == 1 && vars.BRONZE_DAILY_ENABLED == 'YES' && (github.event_name == 'schedule' || inputs.mode == 'update')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 95
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Collect released missing units
+        env:
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          FINMIND_FREE_TOKEN: ${{ secrets.FINMIND_FREE_TOKEN }}
+          FINMIND_BACKER_TOKEN: ${{ secrets.FINMIND_BACKER_TOKEN }}
+          BRONZE_ID: ${{ secrets.BRONZE_ID }}
+          ENABLED: ${{ vars.BRONZE_DAILY_ENABLED }}
+        run: python3 -B -m bronze_daily.daily

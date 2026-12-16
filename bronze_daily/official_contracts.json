@@ -1,0 +1,2627 @@
+{
+ "forms": [
+  "bargainOrderDown",
+  "callsAndPutsDateAhDown",
+  "callsAndPutsDateDown",
+  "combinationOrderDown",
+  "dlBargainOrderDown",
+  "dlCombinationOrderDown",
+  "dlDailyFXRateDown",
+  "dlLargeTraderFutDown",
+  "dlLargeTraderOptDown",
+  "dlPcRatioDown",
+  "dlProductOrderDown",
+  "dlSingleOrderDown",
+  "flexFcmsApplyDown",
+  "futAndOptDateDown",
+  "futContractsDateAhDown",
+  "futContractsDateDown",
+  "largeTraderFutDown",
+  "largeTraderOptDown",
+  "optContractsDateAhDown",
+  "optContractsDateDown",
+  "productOrderDown",
+  "singleOrderDown",
+  "totalTableDateDown"
+ ],
+ "taifex": {
+  "AcceptableCollateralGovernmentBonds": [
+   "Date",
+   "Code",
+   "Name",
+   "DenominatedCurrency"
+  ],
+  "AcceptableCollateralInternationalBonds": [
+   "Date",
+   "InternationalBondCode",
+   "ShortName",
+   "Currency"
+  ],
+  "AcceptableCollateralLogStock": [
+   "Date",
+   "StockId",
+   "StockName",
+   "New/Delete"
+  ],
+  "AcceptableCollateralStock": [
+   "Date",
+   "StockId",
+   "StockName"
+  ],
+  "AccumulatedIncomeStateF": [
+   "YYYYMM",
+   "FCMCode",
+   "FCMName",
+   "Revenue",
+   "Expense",
+   "NetIncome"
+  ],
+  "AccumulatedIncomeStateR": [
+   "YYYYMM",
+   "FCMCode",
+   "FCMName",
+   "Revenue",
+   "Expense",
+   "NetIncome"
+  ],
+  "AccumulatedIncomeStateS": [
+   "YYYYMM",
+   "FCMCode",
+   "FCMName",
+   "Revenue",
+   "Expense",
+   "NetIncome"
+  ],
+  "AccumulatedIncomeStatementBeforeTaxStatement": [
+   "YYYYMM",
+   "FCMCode",
+   "Revenue",
+   "Expense",
+   "NetIncome"
+  ],
+  "AnnualTradingFX": [
+   "YYYY",
+   "Contract",
+   "ContractName",
+   "TotalVolume",
+   "NumberOfTradingDays",
+   "AvgDailyTradingVolume"
+  ],
+  "AnnualTradingGold": [
+   "YYYY",
+   "Contract",
+   "ContractName",
+   "TotalVolume",
+   "NumberOfTradingDays",
+   "AvgDailyTradingVolume"
+  ],
+  "AnnualTradingIR": [
+   "YYYY",
+   "Contract",
+   "ContractName",
+   "TotalVolume",
+   "NumberOfTradingDays",
+   "AvgDailyTradingVolume"
+  ],
+  "AnnualTradingIndexFutures": [
+   "YYYY",
+   "Contract",
+   "ContractName",
+   "TotalVolume",
+   "NumberOfTradingDays",
+   "AvgDailyTradingVolume"
+  ],
+  "AnnualTradingIndexOptions": [
+   "YYYY",
+   "Contract",
+   "ContractName",
+   "TotalVolume",
+   "NumberOfTradingDays",
+   "AvgDailyTradingVolume"
+  ],
+  "AnnualTradingSSF": [
+   "YYYY",
+   "Contract",
+   "ContractName",
+   "TotalVolume",
+   "NumberOfTradingDays",
+   "AvgDailyTradingVolume"
+  ],
+  "AnnualTradingSSO": [
+   "YYYY",
+   "Contract",
+   "ContractName",
+   "TotalVolume",
+   "NumberOfTradingDays",
+   "AvgDailyTradingVolume"
+  ],
+  "AnnualTradingVolume": [
+   "YYYY",
+   "Contract",
+   "ContractName",
+   "Volume",
+   "NumberOfTradingDays",
+   "AvgDailyTradingVolume",
+   "ProductCategory"
+  ],
+  "BTContinuousMatchingSingleOrderFutures": [
+   "Date",
+   "Contract",
+   "ContractMonth(Week)",
+   "TradePrice",
+   "Volume"
+  ],
+  "BTContinuousMatchingSingleOrderOptions": [
+   "Date",
+   "Contract",
+   "ContractMonth(Week)",
+   "StrikePrice",
+   "CallPut",
+   "TradePrice",
+   "Volume"
+  ],
+  "BTDailyTradeInformationFutures": [
+   "Date",
+   "Contract",
+   "ContractMonth(Week)",
+   "Volume",
+   "HighestPrice",
+   "LowestPrice"
+  ],
+  "BTDailyTradeInformationOptions": [
+   "Date",
+   "Contract",
+   "ContractMonth(Week)",
+   "StrikePrice",
+   "Call/Put",
+   "Volume",
+   "HighestPrice",
+   "LowestPrice"
+  ],
+  "BlockTrade": [
+   "Date",
+   "Contract",
+   "ContractMonth(Week)",
+   "StrikePrice",
+   "CallPut",
+   "Volume",
+   "HighestPrice",
+   "LowestPrice",
+   "TradingSession"
+  ],
+  "BlockTradeContinuousMatchingCombinationOrder": [
+   "No",
+   "Date",
+   "NumberOfContracts",
+   "TradingSession",
+   "SubNo",
+   "Contract",
+   "ContractMonth(Week)",
+   "StrikePrice",
+   "CallPut",
+   "TradePrice",
+   "Volume"
+  ],
+  "BlockTradeContinuousMatchingSingleOrder": [
+   "Date",
+   "Contract",
+   "ContractMonth(Week)",
+   "StrikePrice",
+   "CallPut",
+   "TradePrice",
+   "Volume",
+   "TradingSession"
+  ],
+  "BlockTradeNegotiation": [
+   "No",
+   "Date",
+   "NumberOfContracts",
+   "TradingSession",
+   "SubNo",
+   "Contract",
+   "ContractMonth(Week)",
+   "StrikePrice",
+   "CallPut",
+   "TradePrice",
+   "Volume"
+  ],
+  "CCP_CMLists": [
+   "FCMName",
+   "Type",
+   "Date"
+  ],
+  "CMLists": [
+   "FCMCode",
+   "FCMName",
+   "Type",
+   "Date"
+  ],
+  "ClearingBankLists": [
+   "ClearBankName",
+   "Date"
+  ],
+  "ContractAdj": [
+   "Contact",
+   "StockName",
+   "StockId",
+   "CashDividend(CapitalRepayment)NTD/share",
+   "StockDividend",
+   "CorporateAction",
+   "AdjustmentDate"
+  ],
+  "CustodianBankLists": [
+   "Name",
+   "Address",
+   "TelNo",
+   "Date"
+  ],
+  "DailyForeignExchangeRates": [
+   "Date",
+   "USD/NTD",
+   "RMB/NTD",
+   "EUR/USD",
+   "USD/JPY",
+   "GBP/USD",
+   "AUD/USD",
+   "USD/HKD",
+   "USD/RMB",
+   "USD/ZAR",
+   "NZD/USD"
+  ],
+  "DailyMarketReportFut": [
+   "Date",
+   "Contract",
+   "ContractMonth(Week)",
+   "Open",
+   "High",
+   "Low",
+   "Last",
+   "Change",
+   "%",
+   "Volume",
+   "SettlementPrice",
+   "OpenInterest",
+   "BestBid",
+   "BestAsk",
+   "HistoricalHigh",
+   "HistoricalLow",
+   "TradingHalt",
+   "TradingSession",
+   "Volume(ExecutionsAmongSpreadOrderAndSingleOrderOnly)"
+  ],
+  "DailyMarketReportOpt": [
+   "Date",
+   "Contract",
+   "ContractMonth(Week)",
+   "StrikePrice",
+   "CallPut",
+   "Open",
+   "High",
+   "Low",
+   "Close",
+   "Volume",
+   "SettlementPrice",
+   "OpenInterest",
+   "BestBid",
+   "BestAsk",
+   "HistoricalHigh",
+   "HistoricalLow",
+   "TradingHalt",
+   "TradingSession"
+  ],
+  "DailyOptionsDelta": [
+   "Contract",
+   "CallPut",
+   "ContractMonth(Week)",
+   "StrikePrice",
+   "Delta",
+   "ContractSettlementDay"
+  ],
+  "DailySummaryOfBlockTradeFutures": [
+   "Date",
+   "ProductCategory",
+   "Volume",
+   "MarketShare%"
+  ],
+  "DailySummaryOfBlockTradeOptions": [
+   "Date",
+   "ProductCategory",
+   "Volume",
+   "MarketShare%"
+  ],
+  "DailyVolumeReportOnCalendarSpreadOrders": [
+   "Date",
+   "ProductCode",
+   "FuturesSpreadTradingVolume(Buy+Sell)",
+   "MarketVolume(Buy+Sell)",
+   "PercentageofFuturesSpreadTradingVolumeinMarket(%)"
+  ],
+  "Daily_FUT": [
+   "FCMCode",
+   "FCMName",
+   "Date",
+   "Contract",
+   "Volume"
+  ],
+  "Daily_OPT": [
+   "FCMCode",
+   "FCMName",
+   "Date",
+   "Contract",
+   "Volume"
+  ],
+  "Daily_OPT_W": [
+   "FCMCode",
+   "FCMName",
+   "Date",
+   "Volume",
+   "Ratio"
+  ],
+  "EPSBeforeTaxF": [
+   "YYYYMM",
+   "FCMCode",
+   "FCMName",
+   "NetIncomeBeforeTax",
+   "AccumulatedIncomeBeforeTax",
+   "Shares",
+   "EPS-NetIncomeBeforeTax",
+   "EPS-AccumulatedIncomeBeforeTax"
+  ],
+  "EPSBeforeTaxR": [
+   "YYYYMM",
+   "FCMCode",
+   "FCMName",
+   "NetIncomeBeforeTax",
+   "AccumulatedIncomeBeforeTax",
+   "Shares",
+   "EPS-NetIncomeBeforeTax",
+   "EPS-AccumulatedIncomeBeforeTax"
+  ],
+  "EPSBeforeTaxS": [
+   "YYYYMM",
+   "FCMCode",
+   "FCMName",
+   "NetIncomeBeforeTax",
+   "AccumulatedIncomeBeforeTax",
+   "Shares",
+   "EPS-NetIncomeBeforeTax",
+   "EPS-AccumulatedIncomeBeforeTax"
+  ],
+  "FCMBranchLists": [
+   "FCMCode",
+   "FCMName",
+   "Address",
+   "TelNo"
+  ],
+  "FCMLists": [
+   "FCMCode",
+   "FCMName",
+   "Address",
+   "TelNo"
+  ],
+  "FXFuturesAndOptionsMargining": [
+   "Contracts",
+   "ClearingMargin",
+   "MaintenanceMargin",
+   "InitialMargin",
+   "Date"
+  ],
+  "FinalSettlementPrice": [
+   "TheFinalSettlementDay",
+   "DeliveryMonth",
+   "Contract",
+   "ContractName",
+   "TheFinalSettlementPrice"
+  ],
+  "FinalSettlementPriceFutures": [
+   "TheFinalSettlementDay",
+   "Contract",
+   "ContractName",
+   "ContractDeliveryMonth",
+   "TheFinalSettlementPrice"
+  ],
+  "FinalSettlementPriceFx": [
+   "TheFinalSettlementDay",
+   "Contract",
+   "ContractName",
+   "ContractDeliveryMonth",
+   "TheFinalSettlementPrice"
+  ],
+  "FinalSettlementPriceGold": [
+   "TheFinalSettlementDay",
+   "Contract",
+   "ContractName",
+   "ContractDeliveryMonth",
+   "TheFinalSettlementPrice"
+  ],
+  "FinalSettlementPriceIR": [
+   "TheFinalSettlementDay",
+   "Contract",
+   "ContractName",
+   "ContractDeliveryMonth",
+   "TheFinalSettlementPrice"
+  ],
+  "FinalSettlementPriceIndexFutures": [
+   "TheFinalSettlementDay",
+   "Contract",
+   "ContractName",
+   "ContractDeliveryMonth",
+   "TheFinalSettlementPrice"
+  ],
+  "FinalSettlementPriceIndexOptions": [
+   "TheFinalSettlementDay",
+   "Contract",
+   "ContractName",
+   "ContractDeliveryMonth",
+   "TheFinalSettlementPrice"
+  ],
+  "FinalSettlementPriceOptions": [
+   "TheFinalSettlementDay",
+   "Contract",
+   "ContractName",
+   "ContractDeliveryMonth",
+   "TheFinalSettlementPrice"
+  ],
+  "FinalSettlementPriceSSF": [
+   "TheFinalSettlementDay",
+   "Contract",
+   "ContractName",
+   "ContractDeliveryMonth",
+   "TheFinalSettlementPrice"
+  ],
+  "FinalSettlementPriceSSO": [
+   "TheFinalSettlementDay",
+   "Contract",
+   "ContractName",
+   "ContractDeliveryMonth",
+   "TheFinalSettlementPrice"
+  ],
+  "FuturesAndOptionsFeeSchedule": [
+   "Contract",
+   "TransactionFee",
+   "ClearingFee",
+   "SettlementFee",
+   "FuturesTransactionTaxRate"
+  ],
+  "GoldFuturesAndOptionsMargining": [
+   "Contract",
+   "ClearingMargin",
+   "MaintenanceMargin",
+   "InitialMargin",
+   "Date"
+  ],
+  "IncomeStatementF": [
+   "YYYYMM",
+   "FCMCode",
+   "FCMName",
+   "NetIncomeBeforeTaxThisMonth",
+   "AccumulatedNetIncomeLastMonth",
+   "AccumulatedNetIncome"
+  ],
+  "IncomeStatementR": [
+   "YYYYMM",
+   "FCMCode",
+   "FCMName",
+   "NetIncomeBeforeTaxThisMonth",
+   "AccumulatedNetIncomeLastMonth",
+   "AccumulatedNetIncome"
+  ],
+  "IncomeStatementS": [
+   "YYYYMM",
+   "FCMCode",
+   "FCMName",
+   "NetIncomeBeforeTaxThisMonth",
+   "AccumulatedNetIncomeLastMonth",
+   "AccumulatedNetIncome"
+  ],
+  "IndexFuturesAndOptionsMargining": [
+   "Contract",
+   "ClearingMargin",
+   "MaintenanceMargin",
+   "InitialMargin",
+   "Date"
+  ],
+  "InterestRateFuturesMargining": [
+   "Contract",
+   "ClearingMargin",
+   "MaintenanceMargin",
+   "InitialMargin",
+   "Date"
+  ],
+  "MarketDataOfMajorInstitutionalTradersDetailsOfCallsAndPutsBytheDate": [
+   "Date",
+   "ContractCode",
+   "CallPut",
+   "Item",
+   "TradingVolume(Long)",
+   "TradingValue(Long)(Thousands)",
+   "TradingVolume(Short)",
+   "TradingValue(Short)(Thousands)",
+   "TradingVolume(Net)",
+   "TradingValue(Net)(Thousands)",
+   "OpenInterest(Long)",
+   "ContractValueofOpenInterest(Long)(Thousands)",
+   "OpenInterest(Short)",
+   "ContractValueofOpenInterest(Short)(Thousands)",
+   "OpenInterest(Net)",
+   "ContractValueofOpenInterest(Net)(Thousands)"
+  ],
+  "MarketDataOfMajorInstitutionalTradersDetailsOfCallsAndPutsBytheWeek": [
+   "FromDate",
+   "ToDate",
+   "ContractCode",
+   "CallPut",
+   "Item",
+   "TradingVolume(Long)",
+   "TradingValue(Long)(Thousands)",
+   "TradingVolume(Short)",
+   "TradingValue(Short)(Thousands)",
+   "TradingVolume(Net)",
+   "TradingValue(Net)(Thousands)",
+   "OpenInterest(Long)",
+   "ContractValueofOpenInterest(Long)(Thousands)",
+   "OpenInterest(Short)",
+   "ContractValueofOpenInterest(Short)(Thousands)",
+   "OpenInterest(Net)",
+   "ContractValueofOpenInterest(Net)(Thousands)"
+  ],
+  "MarketDataOfMajorInstitutionalTradersDetailsOfFuturesContractsBytheDate": [
+   "Date",
+   "ContractCode",
+   "Item",
+   "TradingVolume(Long)",
+   "TradingValue(Long)(Thousands)",
+   "TradingVolume(Short)",
+   "TradingValue(Short)(Thousands)",
+   "TradingVolume(Net)",
+   "TradingValue(Net)(Thousands)",
+   "OpenInterest(Long)",
+   "ContractValueofOpenInterest(Long)(Thousands)",
+   "OpenInterest(Short)",
+   "ContractValueofOpenInterest(Short)(Thousands)",
+   "OpenInterest(Net)",
+   "ContractValueofOpenInterest(Net)(Thousands)"
+  ],
+  "MarketDataOfMajorInstitutionalTradersDetailsOfFuturesContractsBytheWeek": [
+   "FromDate",
+   "ToDate",
+   "ContractCode",
+   "Item",
+   "TradingVolume(Long)",
+   "TradingValue(Long)(Thousands)",
+   "TradingVolume(Short)",
+   "TradingValue(Short)(Thousands)",
+   "TradingVolume(Net)",
+   "TradingValue(Net)(Thousands)",
+   "OpenInterest(Long)",
+   "ContractValueofOpenInterest(Long)(Thousands)",
+   "OpenInterest(Short)",
+   "ContractValueofOpenInterest(Short)(Thousands)",
+   "OpenInterest(Net)",
+   "ContractValueofOpenInterest(Net)(Thousands)"
+  ],
+  "MarketDataOfMajorInstitutionalTradersDetailsOfOptionsContractsBytheDate": [
+   "Date",
+   "ContractCode",
+   "Item",
+   "TradingVolume(Long)",
+   "TradingValue(Long)(Thousands)",
+   "TradingVolume(Short)",
+   "TradingValue(Short)(Thousands)",
+   "TradingVolume(Net)",
+   "TradingValue(Net)(Thousands)",
+   "OpenInterest(Long)",
+   "ContractValueofOpenInterest(Long)(Thousands)",
+   "OpenInterest(Short)",
+   "ContractValueofOpenInterest(Short)(Thousands)",
+   "OpenInterest(Net)",
+   "ContractValueofOpenInterest(Net)(Thousands)"
+  ],
+  "MarketDataOfMajorInstitutionalTradersDetailsOfOptionsContractsBytheWeek": [
+   "FromDate",
+   "ToDate",
+   "ContractCode",
+   "Item",
+   "TradingVolume(Long)",
+   "TradingValue(Long)(Thousands)",
+   "TradingVolume(Short)",
+   "TradingValue(Short)(Thousands)",
+   "TradingVolume(Net)",
+   "TradingValue(Net)(Thousands)",
+   "OpenInterest(Long)",
+   "ContractValueofOpenInterest(Long)(Thousands)",
+   "OpenInterest(Short)",
+   "ContractValueofOpenInterest(Short)(Thousands)",
+   "OpenInterest(Net)",
+   "ContractValueofOpenInterest(Net)(Thousands)"
+  ],
+  "MarketDataOfMajorInstitutionalTradersDividedByFuturesAndOptionsBytheDate": [
+   "Date",
+   "Item",
+   "FuturesTradingVolume(Long)",
+   "OptionsTradingVolume(Long)",
+   "FuturesTradingValue(Long)(Thousands)",
+   "OptionsTradingValue(Long)(Thousands)",
+   "FuturesTradingVolume(Short)",
+   "OptionsTradingVolume(Short)",
+   "FuturesTradingValue(Short)(Thousands)",
+   "OptionsTradingValue(Short)(Thousands)",
+   "FuturesTradingVolume(Net)",
+   "OptionsTradingVolume(Net)",
+   "FuturesTradingValue(Net)(Thousands)",
+   "OptionsTradingValue(Net)(Thousands)",
+   "FuturesOpenInterest(Long)",
+   "OptionsOpenInterest(Long)",
+   "FuturesContractValueofOpenInterest(Long)(Thousands)",
+   "OptionsContractValueofOpenInterest(Long)(Thousands)",
+   "FuturesOpenInterest(Short)",
+   "OptionsOpenInterest(Short)",
+   "FuturesContractValueofOpenInterest(Short)(Thousands)",
+   "OptionsContractValueofOpenInterest(Short)(Thousands)",
+   "FuturesOpenInterest(Net)",
+   "OptionsOpenInterest(Net)",
+   "FuturesContractValueofOpenInterest(Net)(Thousands)",
+   "OptionsContractValueofOpenInterest(Net)(Thousands)"
+  ],
+  "MarketDataOfMajorInstitutionalTradersDividedByFuturesAndOptionsBytheWeek": [
+   "FromDate",
+   "ToDate",
+   "Item",
+   "FuturesTradingVolume(Long)",
+   "OptionsTradingVolume(Long)",
+   "FuturesTradingValue(Long)(Thousands)",
+   "OptionsTradingValue(Long)(Thousands)",
+   "FuturesTradingVolume(Short)",
+   "OptionsTradingVolume(Short)",
+   "FuturesTradingValue(Short)(Thousands)",
+   "OptionsTradingValue(Short)(Thousands)",
+   "FuturesTradingVolume(Net)",
+   "OptionsTradingVolume(Net)",
+   "FuturesTradingValue(Net)(Thousands)",
+   "OptionsTradingValue(Net)(Thousands)",
+   "FuturesOpenInterest(Long)",
+   "OptionsOpenInterest(Long)",
+   "FuturesContractValueofOpenInterest(Long)(Thousands)",
+   "OptionsContractValueofOpenInterest(Long)(Thousands)",
+   "FuturesOpenInterest(Short)",
+   "OptionsOpenInterest(Short)",
+   "FuturesContractValueofOpenInterest(Short)(Thousands)",
+   "OptionsContractValueofOpenInterest(Short)(Thousands)",
+   "FuturesOpenInterest(Net)",
+   "OptionsOpenInterest(Net)",
+   "FuturesContractValueofOpenInterest(Net)(Thousands)",
+   "OptionsContractValueofOpenInterest(Net)(Thousands)"
+  ],
+  "MarketDataOfMajorInstitutionalTradersGeneralBytheDate": [
+   "Date",
+   "Item",
+   "TradingVolume(Long)",
+   "TradingValue(Long)(Millions)",
+   "TradingVolume(Short)",
+   "TradingValue(Short)(Millions)",
+   "TradingVolume(Net)",
+   "TradingValue(Net)(Millions)",
+   "OpenInterest(Long)",
+   "ContractValueOfOpenInterest(Long)(Millions)",
+   "OpenInterest(Short)",
+   "ContractValueOfOpenInterest(Short)(Millions)",
+   "OpenInterest(Net)",
+   "ContractValueOfOpenInterest(Net)(Millions)"
+  ],
+  "MarketDataOfMajorInstitutionalTradersGeneralBytheWeek": [
+   "FromDate",
+   "ToDate",
+   "Item",
+   "TradingVolume(Long)",
+   "TradingValue(Long)(Millions)",
+   "TradingVolume(Short)",
+   "TradingValue(Short)(Millions)",
+   "TradingVolume(Net)",
+   "TradingValue(Net)(Millions)",
+   "OpenInterest(Long)",
+   "ContractValueOfOpenInterest(Long)(Millions)",
+   "OpenInterest(Short)",
+   "ContractValueOfOpenInterest(Short)(Millions)",
+   "OpenInterest(Net)",
+   "ContractValueOfOpenInterest(Net)(Millions)"
+  ],
+  "MarketMakerListsFut": [
+   "FCMCode",
+   "FCMName",
+   "Contract",
+   "ContractName"
+  ],
+  "MarketMakerListsOpt": [
+   "FCMCode",
+   "FCMName",
+   "Contract",
+   "ContractName"
+  ],
+  "MarketParticipants": [
+   "YYYYMM",
+   "ProprietaryTradersFCMsWithExclusiveFuturesTradingBusinessNoOfParticipatingFirms",
+   "ProprietaryTradersSecuritiesFirmsWithConcurrentOperationsInFuturesBrokerageBusinessNoOfParticipatingFirms",
+   "BrokersFuturesBrokersHeadOfficeNoOfParticipatingFirms",
+   "BrokersFuturesBrokersBranchOfficeNoOfParticipatingFirms",
+   "BrokersSecuritiesFirmsWithConcurrentOperationsInFuturesBrokerageBusinessHeadOfficeNoOfParticipatingFirms",
+   "BrokersSecuritiesFirmsWithConcurrentOperationsInFuturesBrokerageBusinessBranchOfficeNoOfParticipatingFirms",
+   "IntroducingBrokersHeadOfficeNoOfParticipatingFirms",
+   "IntroducingBrokersBranchOfficeNoOfParticipatingFirms",
+   "ClearingMembersGeneralClearingMembersNoOfParticipatingFirms",
+   "ClearingMembersIndividualClearingMembersNoOfParticipatingFirms",
+   "SettlementBanks",
+   "TotalNoOfTradingAccountsIndividualsAccounts",
+   "TotalNoOfTradingAccountsInstitutionalInvestorsAccounts",
+   "NumberOfActiveNoteAccountsIndividualsAccounts",
+   "NumberOfActiveNoteAccountsInstitutionalInvestorsAccounts"
+  ],
+  "MonthlyTradingStatisticsFutures": [
+   "YYYYMM",
+   "ContactName",
+   "TotalVolume",
+   "Brokers-Individual(Buy)",
+   "Brokers-Individual(Sell)",
+   "Brokers-InstutionalInvestors-SecuritiesDealers(Buy)",
+   "Brokers-InstutionalInvestors-SecuritiesDealers(Sell)",
+   "Brokers-InstutionalInvestors-SecuritiesInvestmentTrust(Buy)",
+   "Brokers-InstutionalInvestors-SecuritiesInvestmentTrust(Sell)",
+   "Brokers-InstutionalInvestors-Foreign&MainlandAreaInstitutionalInvestors(Buy)",
+   "Brokers-InstutionalInvestors-Foreign&MainlandAreaInstitutionalInvestors(Sell)",
+   "Brokers-InstutionalInvestors-ManagedFuturesEnterprisesAndFuturesTrustFunds(Buy)",
+   "Brokers-InstutionalInvestors-ManagedFuturesEnterprisesAndFuturesTrustFunds(Sell)",
+   "Brokers-InstutionalInvestors-OtherInstitutionalInvesters(Buy)",
+   "Brokers-InstutionalInvestors-OtherInstitutionalInvesters(Sell)",
+   "ProprietaryTraders(Buy)",
+   "ProprietaryTraders(Sell)",
+   "MonthEndOpenInterest"
+  ],
+  "MonthlyTradingStatisticsOptions": [
+   "YYYYMM",
+   "ContactName",
+   "TotalVolume",
+   "Brokers-Individual(Buy)",
+   "Brokers-Individual(Sell)",
+   "Brokers-InstutionalInvestors-SecuritiesDealers(Buy)",
+   "Brokers-InstutionalInvestors-SecuritiesDealers(Sell)",
+   "Brokers-InstutionalInvestors-SecuritiesInvestmentTrust(Buy)",
+   "Brokers-InstutionalInvestors-SecuritiesInvestmentTrust(Sell)",
+   "Brokers-InstutionalInvestors-Foreign&MainlandAreaInstitutionalInvestors(Buy)",
+   "Brokers-InstutionalInvestors-Foreign&MainlandAreaInstitutionalInvestors(Sell)",
+   "Brokers-InstutionalInvestors-ManagedFuturesEnterprisesAndFuturesTrustFunds(Buy)",
+   "Brokers-InstutionalInvestors-ManagedFuturesEnterprisesAndFuturesTrustFunds(Sell)",
+   "Brokers-InstutionalInvestors-OtherInstitutionalInvesters(Buy)",
+   "Brokers-InstutionalInvestors-OtherInstitutionalInvesters(Sell)",
+   "ProprietaryTraders(Buy)",
+   "ProprietaryTraders(Sell)",
+   "MonthEndOpenInterest"
+  ],
+  "Monthly_FUT": [
+   "FCMCode",
+   "FCMName",
+   "YYYYMM",
+   "Contract",
+   "Volume"
+  ],
+  "Monthly_OPT": [
+   "FCMCode",
+   "FCMName",
+   "YYYYMM",
+   "Contract",
+   "Volume"
+  ],
+  "NetIncomeRankingF": [
+   "YYYYMM",
+   "FCMCode",
+   "FCMName",
+   "NetIncomeThisMonth"
+  ],
+  "NetIncomeRankingR": [
+   "YYYYMM",
+   "FCMCode",
+   "FCMName",
+   "NetIncomeThisMonth"
+  ],
+  "NetIncomeRankingS": [
+   "YYYYMM",
+   "FCMCode",
+   "FCMName",
+   "NetIncomeThisMonth"
+  ],
+  "NetValuePerShareF": [
+   "YYYYMM",
+   "FCMCode",
+   "FCMName",
+   "NetValue(NTD)",
+   "Shares(InThousand)",
+   "NetValuePerShare"
+  ],
+  "NetValuePerShareR": [
+   "YYYYMM",
+   "FCMCode",
+   "FCMName",
+   "NetValue(NTD)",
+   "Shares(InThousand)",
+   "NetValuePerShare"
+  ],
+  "NetValuePerShareS": [
+   "YYYYMM",
+   "FCMCode",
+   "FCMName",
+   "NetValue(NTD)",
+   "Shares(InThousand)",
+   "NetValuePerShare"
+  ],
+  "NetValuePerShareStatement": [
+   "YYYYMM",
+   "FCMCode",
+   "NetValue",
+   "Shares",
+   "NetValuePerShare"
+  ],
+  "OpenInterestOfLargeTradersFutures": [
+   "Date",
+   "Contract",
+   "ContractName",
+   "SettlementMonth",
+   "TypeOfTraders",
+   "Top5Buy",
+   "Top5Sell",
+   "Top10Buy",
+   "Top10Sell",
+   "OIOfMarket"
+  ],
+  "OpenInterestOfLargeTradersOptions": [
+   "Date",
+   "Contract",
+   "ContractName",
+   "CallPut",
+   "SettlementMonth",
+   "TypeOfTraders",
+   "Top5Buy",
+   "Top5Sell",
+   "Top10Buy",
+   "Top10Sell",
+   "OIOfMarket"
+  ],
+  "OptionsTimeAndSalesData": [
+   "Date",
+   "ProductCode",
+   "StrikePrice",
+   "ContractMonth(Week)",
+   "CallPut",
+   "TimeOfTrades",
+   "TradePrice",
+   "Volume(BorS)",
+   "OpeningCallAuction"
+  ],
+  "PositionLimitEquity": [
+   "Contract",
+   "Tier",
+   "StockName",
+   "StockCode",
+   "StockFuturesFlag",
+   "StockOptionsFlag",
+   "Individual",
+   "Institution/Proprietary",
+   "MarketMaker"
+  ],
+  "PositionLimitNonEquity": [
+   "Contract",
+   "ContractName",
+   "Individual",
+   "Institution",
+   "ProprietaryTrader/MarketMaker"
+  ],
+  "PutCallRatio": [
+   "Date",
+   "PutVolume",
+   "CallVolume",
+   "PutCallVolumeRatio%",
+   "PutOI",
+   "CallOI",
+   "PutCallOIRatio%"
+  ],
+  "SSFAdjustedInfo": [
+   "Date",
+   "Contract",
+   "StockCode",
+   "ContractName",
+   "TWSEStock/TPExStock/TWSEETF",
+   "Futures/Options",
+   "UnderlyingSecurityShares",
+   "UnderlyingSecurityDistributionofCashDividends",
+   "UnderlyingSecurityFairValueOfPreemptiveRightsToParticipateInCashCapitalIncrease",
+   "DeliveryMonths"
+  ],
+  "SSFLists": [
+   "Contract",
+   "UnderlyingStock",
+   "StockCode",
+   "StockName",
+   "Type"
+  ],
+  "SSFRefferedOpeningPrice": [
+   "Date",
+   "StockCode",
+   "ContractName",
+   "TickerSymbol",
+   "DeliveryMonth",
+   "ReferredOpeningPrice"
+  ],
+  "SSFRefferedOpeningPriceAh": [
+   "Date",
+   "StockCode",
+   "ContractName",
+   "TickerSymbol",
+   "DeliveryMonth",
+   "ReferredOpeningPrice"
+  ],
+  "SSOLists": [
+   "Contract",
+   "UnderlyingStock",
+   "StockCode",
+   "StockName",
+   "Type"
+  ],
+  "STFTop10": [
+   "Date",
+   "Contract",
+   "ContractName",
+   "Volume"
+  ],
+  "SettledPositionsFX": [
+   "TheFinalSettlementDay",
+   "ContractDeliveryMonth",
+   "ContractName",
+   "Contract",
+   "Call/Put",
+   "Long(lot)",
+   "Short(lot)",
+   "OIAtTheMaturityDate(Lot)",
+   "OIOfIn-the-MoneyAtTheMaturityDate(Lot)",
+   "AbandonedOIOfIn-the-MoneyAtTheMaturityDate(Lot)",
+   "ActualExecutedOI(Lot)"
+  ],
+  "SettledPositionsFXFutures": [
+   "TheFinalSettlementDay",
+   "ContractDeliveryMonth",
+   "ContractName",
+   "Contract",
+   "Long(lot)",
+   "Short(lot)"
+  ],
+  "SettledPositionsFutures": [
+   "TheFinalSettlementDay",
+   "ContractDeliveryMonth",
+   "ContractName",
+   "Contract",
+   "Long(lot)",
+   "Short(lot)"
+  ],
+  "SettledPositionsGold": [
+   "TheFinalSettlementDay",
+   "ContractDeliveryMonth",
+   "ContractName",
+   "Contract",
+   "Call/Put",
+   "CashSettlementLong(lot)",
+   "CashSettlementShort(lot)",
+   "OIAtTheMaturityDate(Lot)",
+   "CashSettlementOIOfIn-the-MoneyAtTheMaturityDate(Lot)",
+   "CashSettlementAbandonedOIOfIn-the-MoneyAtTheMaturityDate(Lot)",
+   "CashSettlementActualExecutedOI(Lot)",
+   "PhysicalDelivery(lot)"
+  ],
+  "SettledPositionsIR": [
+   "TheFinalSettlementDay",
+   "ContractDeliveryMonth",
+   "ContractName",
+   "Contract",
+   "Long(lot)",
+   "Short(lot)"
+  ],
+  "SettledPositionsIndexFutures": [
+   "TheFinalSettlementDay",
+   "ContractDeliveryMonth",
+   "ContractName",
+   "Contract",
+   "Long(lot)",
+   "Short(lot)"
+  ],
+  "SettledPositionsIndexOptions": [
+   "TheFinalSettlementDay",
+   "ContractDeliveryMonth",
+   "ContractName",
+   "Contract",
+   "Call/Put",
+   "OIAtTheMaturityDate(Lot)",
+   "OIOfIn-the-MoneyAtTheMaturityDate(Lot)",
+   "AbandonedOIofIn-the-MoneyAtTheMaturityDate(Lot)",
+   "ActualExecutedOI(Lot)"
+  ],
+  "SettledPositionsOfContractsOnExpirationDate": [
+   "TheFinalSettlementDay",
+   "DeliveryMonth",
+   "ContractName",
+   "Contract",
+   "Long",
+   "Short"
+  ],
+  "SettledPositionsOptions": [
+   "TheFinalSettlementDay",
+   "ContractDeliveryMonth",
+   "ContractName",
+   "Contract",
+   "Call/Put",
+   "OIAtTheMaturityDate(Lot)",
+   "OIOfIn-the-MoneyAtTheMaturityDate(Lot)",
+   "AbandonedOIofIn-the-MoneyAtTheMaturityDate(Lot)",
+   "ActualExecutedOI(Lot)"
+  ],
+  "SettledPositionsSSF": [
+   "TheFinalSettlementDay",
+   "ContractDeliveryMonth",
+   "ContractName",
+   "Contract",
+   "Long(lot)",
+   "Short(lot)"
+  ],
+  "SettledPositionsSSO": [
+   "TheFinalSettlementDay",
+   "ContractDeliveryMonth",
+   "ContractName",
+   "Contract",
+   "Call/Put",
+   "OIAtTheMaturityDate(Lot)",
+   "OIOfIn-the-MoneyAtTheMaturityDate(Lot)",
+   "AbandonedOIofIn-the-MoneyAtTheMaturityDate(Lot)",
+   "ActualExecutedOI(Lot)"
+  ],
+  "SingleStockFuturesContractReferredOpeningPrice": [
+   "Date",
+   "StockCode",
+   "ContractName",
+   "Contract",
+   "DeliveryMonth",
+   "ReferredOpeningPrice"
+  ],
+  "SingleStockFuturesETFMargining": [
+   "Contract",
+   "UnderlyingSecurityCode",
+   "ContractName",
+   "UnderlyingOfSingleStockFutures",
+   "ClearingMargin",
+   "MaintenanceMargin",
+   "InitialMargin",
+   "Date"
+  ],
+  "SingleStockFuturesMargining": [
+   "Contract",
+   "UnderlyingSecurityCode",
+   "ContractName",
+   "UnderlyingOfSingleStockFutures",
+   "GroupLevel",
+   "ClearingMarginRate",
+   "MaintenanceMarginRate",
+   "InitialMarginRate",
+   "Date"
+  ],
+  "TimeAndSalesData": [
+   "Date",
+   "ProductCode",
+   "ContractMonth(Week)",
+   "TimeOfTrades",
+   "TradePrice",
+   "Volume(Buy+Sell)",
+   "PriceforNearerDeliveryMonthContract",
+   "PriceforFurtherDeliveryMonthContract",
+   "OpeningCallAuction"
+  ],
+  "TimeAndSalesDataOnCalendarSpreadOrders": [
+   "Date",
+   "ProductCode",
+   "ContractMonth(Week)",
+   "TimeOfTrades",
+   "TradePrice",
+   "Volume(Buy+Sell)",
+   "PriceForNearerDeliveryMonthContract",
+   "PriceforFurtherDeliveryMonthContract",
+   "FuturesSpreadTrades"
+  ],
+  "TotalMarketPositionLimitForSingleStockFuturesAndEquityOptions": [
+   "Date",
+   "TypeOfTheUnderlyingSecurity",
+   "CodeOfUnderlyingStock",
+   "NameOfUnderlyingStock",
+   "TotalOpenInterestOfSingleStockFuturesAndEquityOptions",
+   "NumberOfSharesOutstandingOfUnderlyingStockOrNumberOfUnitsOutstandingOfETF",
+   "Ratio"
+  ],
+  "Weekly_FUT": [
+   "FCMCode",
+   "FCMName",
+   "FromDate",
+   "ToDate",
+   "Contract",
+   "Volume"
+  ],
+  "Weekly_OPT": [
+   "FCMCode",
+   "FCMName",
+   "FromDate",
+   "ToDate",
+   "Contract",
+   "Volume"
+  ],
+  "Yearly_FUT": [
+   "FCMCode",
+   "FCMName",
+   "YYYY",
+   "Contract",
+   "Volume"
+  ],
+  "Yearly_OPT": [
+   "FCMCode",
+   "FCMName",
+   "YYYY",
+   "Contract",
+   "Volume"
+  ],
+  "eTradeQty": [
+   "YYYYMM",
+   "Volume"
+  ],
+  "productsExemptedAH": [
+   "Products",
+   "TickerSymbol",
+   "IsProductsExemptedFromLiquidationOnBehalfOfAPrincipalInTheAfterHourSession",
+   "Date"
+  ],
+  "va01": [
+   "Date",
+   "OpenInterest",
+   "PreviousDay",
+   "PreviousDayOpenInterest",
+   "Change"
+  ],
+  "va02": [
+   "Date",
+   "ContractType",
+   "OpenInterest",
+   "PreviousDay",
+   "PreviousDayOpenInterest",
+   "Change"
+  ],
+  "va03": [
+   "Date",
+   "OpenInterest",
+   "PreviousDay",
+   "PreviousDayOpenInterest",
+   "Change"
+  ],
+  "va04": [
+   "YYYYMM",
+   "AverageDailyTradingValueForTheMonth"
+  ],
+  "va05": [
+   "YYYYMM",
+   "ContractType",
+   "AverageDailyTradingValueForTheMonth"
+  ],
+  "va06": [
+   "YYYYMM",
+   "AverageDailyTradingValueForTheMonth"
+  ],
+  "va07": [
+   "YYYYMM",
+   "AverageDailyTradingValueForTheMonth"
+  ],
+  "va08": [
+   "YYYYMM",
+   "ContractType",
+   "AverageDailyTradingValueForTheMonth"
+  ],
+  "va09": [
+   "YYYYMM",
+   "AverageDailyTradingValueForTheMonth"
+  ],
+  "va10": [
+   "YYYYMM",
+   "AverageDailyTradingValueForTheMonth"
+  ],
+  "va11": [
+   "YYYYMM",
+   "AverageDailyTradingValueForTheMonth"
+  ],
+  "va12": [
+   "Date",
+   "ContractType",
+   "Volume"
+  ],
+  "va13": [
+   "YYYYMM",
+   "ContractType",
+   "Volume"
+  ],
+  "va14": [
+   "YYYY",
+   "ContractType",
+   "Volume"
+  ]
+ },
+ "tdcc": {
+  "1-1": [
+   "證券代號",
+   "證券名稱",
+   "市場別",
+   "股務單位",
+   "停止過戶領回",
+   "證券狀態",
+   "無面無實體",
+   "歸戶領回",
+   "限制部分帳簿劃撥功能註記",
+   "發行幣別",
+   "股票面額"
+  ],
+  "1-10": [
+   "資料日期",
+   "證券代號",
+   "證券名稱",
+   "登錄數額"
+  ],
+  "1-11": [
+   "資料日期",
+   "證券代號",
+   "證券名稱",
+   "登錄數額"
+  ],
+  "1-12": [
+   "資料日期",
+   "證券代號",
+   "證券名稱",
+   "登錄數額"
+  ],
+  "1-13": [
+   "資料日期",
+   "證券代號",
+   "證券名稱",
+   "轉(交)換價格",
+   "轉(交)換後證券代號",
+   "轉(交)換後證券名稱"
+  ],
+  "1-14": [
+   "資料日期",
+   "證券代號",
+   "證券名稱",
+   "收購起日",
+   "收購迄日",
+   "收購價格"
+  ],
+  "1-2": [
+   "資料日期",
+   "證券代號",
+   "證券名稱",
+   "市場別",
+   "股務單位",
+   "股務單位地址",
+   "電話",
+   "備 註(終止日期)"
+  ],
+  "1-3": [
+   "資料日期",
+   "發行機構名稱",
+   "發行機構名稱(英文)",
+   "發行辦法名稱",
+   "發行辦法檔案(http://www.tdcc.com.tw/tcdata/tc11/)",
+   "債券代號",
+   "債券簡稱"
+  ],
+  "1-4": [
+   "資料日期",
+   "證券代號",
+   "證券名稱",
+   "分戶保管股數",
+   "特定保管股數",
+   "強制集保總股數",
+   "發行仟股數"
+  ],
+  "1-5": [
+   "資料日期",
+   "證券代號",
+   "持股分級",
+   "人數",
+   "股數",
+   "占集保庫存數比例%"
+  ],
+  "1-6": [
+   "資料年月",
+   "債券代號",
+   "債券名稱",
+   "債券類別",
+   "債券餘額",
+   "個人戶持有比率",
+   "法人戶持有比率",
+   "自營商持有比率",
+   "保管機構持有比率",
+   "其他持有比率"
+  ],
+  "1-7": [
+   "證券代號",
+   "證券名稱",
+   "交付日期",
+   "交付原因"
+  ],
+  "1-8-1": [],
+  "1-8-2": [
+   "資料日期",
+   "債券代號",
+   "最小發行面額/發行總額",
+   "還本付息期次",
+   "還本付息日",
+   "實際付款日",
+   "還本金額",
+   "付息金額"
+  ],
+  "1-9": [
+   "資料日期",
+   "證券代號",
+   "證券名稱",
+   "登錄數額"
+  ],
+  "2-1": [
+   "資料年月",
+   "新開戶數",
+   "解約數",
+   "總開戶數",
+   "累計開戶數"
+  ],
+  "2-10": [
+   "資料年月",
+   "初級市場承銷/首買",
+   "初級市場兌償",
+   "次級市場買賣斷",
+   "次級市場附條件交易",
+   "次級市場附條件履約",
+   "次級市場小計",
+   "合計"
+  ],
+  "2-11": [
+   "資料日期時間",
+   "票券公司",
+   "10天期買入",
+   "10天期賣出",
+   "20天期買入",
+   "20天期賣出",
+   "30天期買入",
+   "30天期賣出",
+   "60天期買入",
+   "60天期賣出",
+   "90天期買入",
+   "90天期賣出",
+   "120天期買入",
+   "120天期賣出",
+   "150天期買入",
+   "150天期賣出",
+   "180天期買入",
+   "180天期賣出",
+   "365天期買入",
+   "365天期賣出"
+  ],
+  "2-12": [
+   "資料日期時間",
+   "天期",
+   "加權平均利率",
+   "成交量(佰萬元)"
+  ],
+  "2-13": [
+   "資料日期時間",
+   "天期",
+   "買賣斷加權平均利率%",
+   "買賣斷成交量",
+   "附條件加權平均利率%",
+   "附條件成交量",
+   "合計加權平均利率%",
+   "合計成交量"
+  ],
+  "2-14": [
+   "資料日期時間",
+   "國庫券代號",
+   "國庫券名稱",
+   "天期",
+   "距到期天期",
+   "買賣斷成交利率(最高)",
+   "買賣斷成交利率(最低)",
+   "買賣斷成交利率(加權平均)",
+   "與前一營業日比較%",
+   "總成交金額(百萬元)",
+   "總筆數"
+  ],
+  "2-15": [
+   "資料日期時間",
+   "票券公司",
+   "10天期",
+   "20天期",
+   "30天期",
+   "60天期",
+   "90天期",
+   "120天期",
+   "150天期",
+   "180天期",
+   "365天期",
+   "最後報價時間"
+  ],
+  "2-16": [
+   "資料日期時間",
+   "票券公司",
+   "10天期買入",
+   "10天期賣出",
+   "20天期買入",
+   "20天期賣出",
+   "30天期買入",
+   "30天期賣出",
+   "60天期買入",
+   "60天期賣出",
+   "90天期買入",
+   "90天期賣出",
+   "120天期買入",
+   "120天期賣出",
+   "150天期買入",
+   "150天期賣出",
+   "180天期買入",
+   "180天期賣出",
+   "365天期買入",
+   "365天期賣出",
+   "最後報價時間"
+  ],
+  "2-17": [
+   "資料日期時間",
+   "票券公司",
+   "10天期買入",
+   "10天期賣出",
+   "20天期買入",
+   "20天期賣出",
+   "30天期買入",
+   "30天期賣出",
+   "60天期買入",
+   "60天期賣出",
+   "90天期買入",
+   "90天期賣出",
+   "120天期買入",
+   "120天期賣出",
+   "150天期買入",
+   "150天期賣出",
+   "180天期買入",
+   "180天期賣出",
+   "365天期買入",
+   "365天期賣出",
+   "最後報價時間"
+  ],
+  "2-18": [
+   "資料日期時間",
+   "票券公司",
+   "10天期買入",
+   "10天期賣出",
+   "20天期買入",
+   "20天期賣出",
+   "30天期買入",
+   "30天期賣出",
+   "60天期買入",
+   "60天期賣出",
+   "90天期買入",
+   "90天期賣出",
+   "120天期買入",
+   "120天期賣出",
+   "150天期買入",
+   "150天期賣出",
+   "180天期買入",
+   "180天期賣出",
+   "365天期買入",
+   "365天期賣出",
+   "最後報價時間"
+  ],
+  "2-19": [
+   "資料日期",
+   "10天期",
+   "20天期",
+   "30天期",
+   "60天期",
+   "90天期",
+   "120天期",
+   "150天期",
+   "180天期",
+   "365天期"
+  ],
+  "2-2": [
+   "資料年月",
+   "收存/登錄交付加項(張數)",
+   "收存/登錄交付加項(金額)",
+   "付出/登錄交付減項(張數)",
+   "付出/登錄交付減項(金額)",
+   "餘額(張數)",
+   "餘額(金額)"
+  ],
+  "2-20": [
+   "資料日期",
+   "10天期",
+   "20天期",
+   "30天期",
+   "60天期",
+   "90天期",
+   "120天期",
+   "150天期",
+   "180天期",
+   "365天期"
+  ],
+  "2-21": [
+   "資料日期",
+   "10天期",
+   "20天期",
+   "30天期",
+   "60天期",
+   "90天期",
+   "120天期",
+   "150天期",
+   "180天期"
+  ],
+  "2-22": [
+   "資料年月",
+   "股票代號",
+   "股票名稱",
+   "本月底保管千股數",
+   "前月底保管千股數",
+   "增減數額",
+   "增減百分比",
+   "發行千股數",
+   "集保股東戶數"
+  ],
+  "2-23": [
+   "資料年月",
+   "股票代號",
+   "股票名稱",
+   "本月底保管千股數",
+   "前月底保管千股數",
+   "增減數額",
+   "增減百分比",
+   "發行千股數",
+   "集保股東戶數"
+  ],
+  "2-24": [
+   "資料年月",
+   "股票代號",
+   "股票名稱",
+   "本月底保管千股數",
+   "前月底保管千股數",
+   "增減數額",
+   "增減百分比",
+   "發行千股數",
+   "集保股東戶數"
+  ],
+  "2-25": [
+   "資料日期",
+   "股票代號",
+   "股票名稱",
+   "本週餘額",
+   "上週餘額",
+   "增減數額",
+   "增減比率",
+   "發行比率"
+  ],
+  "2-26": [
+   "資料日期",
+   "股票代號",
+   "股票名稱",
+   "本週餘額",
+   "上週餘額",
+   "增減數額",
+   "增減比率",
+   "發行比率"
+  ],
+  "2-27": [
+   "資料日期",
+   "股票代號",
+   "股票名稱",
+   "本週餘額",
+   "上週餘額",
+   "增減數額",
+   "增減比率",
+   "發行比率"
+  ],
+  "2-28": [
+   "資料日期",
+   "股票代號",
+   "股票名稱",
+   "本週餘額",
+   "上週餘額",
+   "增減數額",
+   "增減比率",
+   "發行比率"
+  ],
+  "2-29": [
+   "資料日期",
+   "股票代號",
+   "股票名稱",
+   "本週餘額",
+   "上週餘額",
+   "增減數額",
+   "增減比率",
+   "發行比率"
+  ],
+  "2-3": [
+   "資料年月",
+   "無實體登錄(股數)",
+   "無實體登錄(佔總保管股數比例)",
+   "實體保管(張數)",
+   "實體保管(股數)",
+   "實體保管(佔總保管股數比例)",
+   "總保管股數(上市櫃股數)",
+   "總保管股數(未上市櫃股數)",
+   "總保管股數(合計)"
+  ],
+  "2-30": [
+   "年月",
+   "票劵別",
+   "當月底持有餘額",
+   "佔   比",
+   "幣別"
+  ],
+  "2-31": [],
+  "2-32": [
+   "年月",
+   "參加單位類別",
+   "參加單位代號",
+   "參加單位名稱"
+  ],
+  "2-33": [
+   "年月",
+   "幣別",
+   "自有部位",
+   "附賣回部位",
+   "附買回部位",
+   "出質部位",
+   "質權部位",
+   "其他部位",
+   "帳簿餘額"
+  ],
+  "2-34": [
+   "年月",
+   "筆數",
+   "數額"
+  ],
+  "2-35": [
+   "年",
+   "筆數",
+   "數額"
+  ],
+  "2-36": [
+   "年月",
+   "幣別",
+   "前一日帳簿餘額",
+   "承銷/配銷",
+   "買斷",
+   "RS買入",
+   "RP履約",
+   "賣斷",
+   "RP賣出",
+   "RS履約",
+   "跨系統撥轉淨額",
+   "兌償/退票/提領/還本",
+   "帳簿餘額"
+  ],
+  "2-37": [
+   "年月",
+   "項次",
+   "09:00~12:00金額",
+   "09:00~12:00比例",
+   "12:01 ~ 14:00金額",
+   "12:01 ~ 14:00比例",
+   "14:01 ~ 14:30金額",
+   "14:01 ~ 14:30比例",
+   "14:31 ~ 15:30金額",
+   "14:31 ~ 15:30比例",
+   "15:31 ~ 16:30金額",
+   "15:31 ~ 16:30比例",
+   "超過 16:30金額",
+   "超過 16:30",
+   "合計金額",
+   "合計比例"
+  ],
+  "2-38": [
+   "年月",
+   "項次",
+   "09:00~12:00金額",
+   "09:00~12:00比例",
+   "12:01 ~ 14:00金額",
+   "12:01 ~ 14:00比例",
+   "14:01 ~ 14:30金額",
+   "14:01 ~ 14:30比例",
+   "14:31 ~ 15:30金額",
+   "14:31 ~ 15:30比例",
+   "15:31 ~ 16:30金額",
+   "15:31 ~ 16:30比例",
+   "超過 16:30金額",
+   "超過 16:30",
+   "合計金額",
+   "合計比例"
+  ],
+  "2-39": [
+   "年月",
+   "商品數",
+   "金額"
+  ],
+  "2-4": [
+   "資料年月",
+   "上市證券總成交量",
+   "上市證券平均每日成交量",
+   "上櫃證券總成交量",
+   "上櫃證券平均每日成交量",
+   "興櫃證券總成交量",
+   "興櫃證券平均每日成交量",
+   "店頭議價債券總成交金額",
+   "店頭議價債券平均每日成交金額"
+  ],
+  "2-41": [
+   "資料年月",
+   "證券代號",
+   "證券名稱",
+   "本月底保管數",
+   "前月底保管數",
+   "增減數額",
+   "增減百分比",
+   "發行單位數",
+   "集保戶數"
+  ],
+  "2-42": [
+   "資料年月",
+   "證券代號",
+   "證券名稱",
+   "本月底保管數",
+   "前月底保管數",
+   "增減數額",
+   "增減百分比",
+   "集保戶數"
+  ],
+  "2-43": [
+   "資料年月",
+   "證券代號",
+   "證券名稱",
+   "集保戶數"
+  ],
+  "2-44": [
+   "資料年月",
+   "證券代號",
+   "證券名稱",
+   "本月底保管數",
+   "前月底保管數",
+   "增減數額",
+   "增減百分比",
+   "發行單位數",
+   "集保戶數"
+  ],
+  "2-5": [
+   "資料年月",
+   "簽約家數",
+   "家次",
+   "戶次",
+   "股數"
+  ],
+  "2-6": [
+   "資料年月",
+   "質權設定(筆數)",
+   "質權設定(股數)",
+   "質權解除/實行質權(筆數)",
+   "質權解除/實行質權(股數)",
+   "設質餘額(筆數)",
+   "設質餘額(股數)",
+   "設質餘額(成長率)"
+  ],
+  "2-7": [
+   "資料年月",
+   "申購(筆數)",
+   "申購(金額)",
+   "買回(筆數)",
+   "買回(金額)",
+   "轉換(筆數)",
+   "轉換(金額)"
+  ],
+  "2-8": [
+   "資料年月",
+   "可轉換公司債代號",
+   "可轉換公司債名稱",
+   "本月底保管張數",
+   "前月底保管張數",
+   "增減數額",
+   "增減百分比",
+   "發行張數",
+   "集保股東戶數"
+  ],
+  "2-9": [
+   "資料年月",
+   "認購售權證代號",
+   "認購售權證名稱",
+   "本月底保管數",
+   "前月底保管數",
+   "增減數額",
+   "增減百分比",
+   "發行單位數",
+   "集保戶數"
+  ],
+  "3-1": [
+   "資料日期",
+   "總代理名稱",
+   "總代理信箱",
+   "總代理網址",
+   "境外基金機構名稱",
+   "核准基金數",
+   "申報基金總類股數"
+  ],
+  "3-10": [
+   "年月",
+   "基金類別",
+   "基金數",
+   "申購總金額",
+   "買回總金額",
+   "轉入總金額",
+   "轉出總金額",
+   "淨申贖總金額",
+   "國內投資人持有金額"
+  ],
+  "3-11": [
+   "年月",
+   "投資區域",
+   "投資區域細項",
+   "基金數",
+   "申購總金額",
+   "買回總金額",
+   "轉入總金額",
+   "轉出總金額",
+   "淨申贖總金額",
+   "國內投資人持有金額"
+  ],
+  "3-12": [
+   "資料時間",
+   "使用機構名稱",
+   "身份別",
+   "境外基金機構",
+   "銷售基金檔數"
+  ],
+  "3-13": [
+   "資料時間",
+   "收付銀行機構名稱",
+   "代號"
+  ],
+  "3-14": [
+   "資料時間",
+   "金融機構名稱",
+   "代號"
+  ],
+  "3-15": [
+   "資料時間",
+   "基金名稱",
+   "ISIN Code",
+   "有無反稀釋條款",
+   "公開說明書網址",
+   "投資人須知網址",
+   "基金經理人姓名"
+  ],
+  "3-16": [
+   "資料日期",
+   "基金代碼",
+   "基金ISIN_CODE",
+   "基金名稱",
+   "基金種類",
+   "基金細項",
+   "投資區域",
+   "投資細項",
+   "計價幣別",
+   "基金總代理名稱",
+   "境外基金機構",
+   "淨值日期",
+   "最新淨值"
+  ],
+  "3-17": [
+   "資料日期",
+   "基金代碼",
+   "基金ISIN_CODE",
+   "基金名稱",
+   "基金種類",
+   "基金細項",
+   "投資區域",
+   "投資細項",
+   "計價幣別",
+   "基金總代理名稱",
+   "境外基金機構",
+   "淨值日期",
+   "最新淨值"
+  ],
+  "3-18": [
+   "資料日期",
+   "基金代碼",
+   "基金ISIN_CODE",
+   "基金名稱",
+   "基金種類",
+   "基金細項",
+   "投資區域",
+   "投資細項",
+   "計價幣別",
+   "基金總代理名稱",
+   "境外基金機構",
+   "淨值日期",
+   "最新淨值"
+  ],
+  "3-19": [
+   "資料日期",
+   "基金代碼",
+   "基金ISIN_CODE",
+   "基金名稱",
+   "基金種類",
+   "基金細項",
+   "投資區域",
+   "投資細項",
+   "計價幣別",
+   "基金總代理名稱",
+   "境外基金機構",
+   "淨值日期",
+   "最新淨值"
+  ],
+  "3-2": [
+   "資料日期",
+   "基金名稱",
+   "基金代碼",
+   "基金ISIN_CODE",
+   "基金英文名稱",
+   "基金種類",
+   "投資區域",
+   "基金類股規模(百萬)",
+   "計價幣別",
+   "基金總代理名稱",
+   "境外基金機構",
+   "基金規模(百萬)",
+   "基金規模幣別",
+   "基金規模日期"
+  ],
+  "3-20": [
+   "資料日期",
+   "基金代碼",
+   "基金ISIN_CODE",
+   "基金名稱",
+   "基金種類",
+   "基金細項",
+   "投資區域",
+   "投資細項",
+   "計價幣別",
+   "基金總代理名稱",
+   "境外基金機構",
+   "淨值日期",
+   "最新淨值"
+  ],
+  "3-21": [
+   "資料日期",
+   "基金代碼",
+   "基金ISIN_CODE",
+   "基金名稱",
+   "基金種類",
+   "基金細項",
+   "投資區域",
+   "投資細項",
+   "計價幣別",
+   "基金總代理名稱",
+   "境外基金機構",
+   "淨值日期",
+   "最新淨值"
+  ],
+  "3-22": [
+   "資料日期",
+   "基金代碼",
+   "基金ISIN_CODE",
+   "基金名稱",
+   "基金種類",
+   "基金細項",
+   "投資區域",
+   "投資細項",
+   "計價幣別",
+   "基金總代理名稱",
+   "境外基金機構",
+   "淨值日期",
+   "最新淨值"
+  ],
+  "3-23": [
+   "資料日期",
+   "總代理人",
+   "基金名稱",
+   "公平價格調整機制資料內容",
+   "備註"
+  ],
+  "3-25": [
+   "資料日期",
+   "基金名稱",
+   "基金種類",
+   "基金細項",
+   "投資區域",
+   "投資細項",
+   "計價幣別",
+   "基金總代理名稱",
+   "境外基金機構",
+   "淨值日期",
+   "最新淨值"
+  ],
+  "3-26": [
+   "資料日期",
+   "基金名稱",
+   "基金種類",
+   "基金細項",
+   "投資區域",
+   "投資細項",
+   "計價幣別",
+   "基金總代理名稱",
+   "境外基金機構",
+   "淨值日期",
+   "最新淨值"
+  ],
+  "3-27": [
+   "資料日期",
+   "基金名稱",
+   "基金種類",
+   "基金細項",
+   "投資區域",
+   "投資細項",
+   "計價幣別",
+   "基金總代理名稱",
+   "境外基金機構",
+   "淨值日期",
+   "最新淨值"
+  ],
+  "3-28": [
+   "資料日期",
+   "基金名稱",
+   "基金種類",
+   "基金細項",
+   "投資區域",
+   "投資細項",
+   "計價幣別",
+   "基金總代理名稱",
+   "境外基金機構",
+   "淨值日期",
+   "最新淨值"
+  ],
+  "3-29": [
+   "資料日期",
+   "基金名稱",
+   "基金種類",
+   "基金細項",
+   "投資區域",
+   "投資細項",
+   "計價幣別",
+   "基金總代理名稱",
+   "境外基金機構",
+   "淨值日期",
+   "最新淨值"
+  ],
+  "3-3": [
+   "機構代碼",
+   "公司名稱",
+   "負責人",
+   "地址",
+   "電話"
+  ],
+  "3-30": [
+   "資料日期",
+   "基金名稱",
+   "基金種類",
+   "基金細項",
+   "投資區域",
+   "投資細項",
+   "計價幣別",
+   "基金總代理名稱",
+   "境外基金機構",
+   "淨值日期",
+   "最新淨值"
+  ],
+  "3-31": [
+   "日期",
+   "總代理人",
+   "基金代碼",
+   "基金名稱",
+   "內容",
+   "備註"
+  ],
+  "3-4": [
+   "基金代碼",
+   "基金名稱",
+   "日期",
+   "基金淨值"
+  ],
+  "3-5": [
+   "資料日期",
+   "基金總代理名稱",
+   "境外基金機構",
+   "基金代碼",
+   "基金名稱",
+   "基金幣別",
+   "配息基準日",
+   "除息日",
+   "單位數"
+  ],
+  "3-6": [
+   "更新時間",
+   "基金代號",
+   "基金名稱",
+   "基金ISIN CODE",
+   "日期",
+   "日期類型"
+  ],
+  "3-7": [
+   "資料時間",
+   "基金總代理",
+   "銷售機構"
+  ],
+  "3-8": [
+   "年月",
+   "統計類型",
+   "項目",
+   "金額"
+  ],
+  "3-9": [
+   "年月",
+   "計價幣別",
+   "基金數",
+   "申購總金額",
+   "買回總金額",
+   "轉入總金額",
+   "轉出總金額",
+   "淨申贖總金額",
+   "國內投資人持有金額"
+  ],
+  "4-1": [
+   "資料日期",
+   "發行人/總代理人身分別",
+   "名稱",
+   "所屬發行機構",
+   "所屬保證機構"
+  ],
+  "4-10": [
+   "資料日期",
+   "發行人/總代理人",
+   "發行機構",
+   "商品代號",
+   "商品名稱",
+   "幣別",
+   "配息日",
+   "配息率"
+  ],
+  "4-11": [
+   "年月",
+   "商品數",
+   "金額(百萬台幣)"
+  ],
+  "4-12": [
+   "年月",
+   "商品數",
+   "金額(百萬台幣)"
+  ],
+  "4-13": [
+   "年月",
+   "商品數",
+   "金額(百萬台幣)"
+  ],
+  "4-14": [
+   "年月",
+   "商品數",
+   "金額(百萬台幣)"
+  ],
+  "4-15": [
+   "年月",
+   "商品數",
+   "金額(百萬台幣)"
+  ],
+  "4-16": [
+   "年月",
+   "商品數",
+   "金額(百萬台幣)"
+  ],
+  "4-17": [
+   "年月",
+   "商品數",
+   "金額(百萬台幣)"
+  ],
+  "4-18": [
+   "年月",
+   "商品數",
+   "金額(百萬台幣)"
+  ],
+  "4-19": [
+   "年月",
+   "商品數",
+   "金額(百萬台幣)"
+  ],
+  "4-2": [
+   "資料日期",
+   "商品代號",
+   "商品名稱",
+   "計價幣別",
+   "終止生效日",
+   "計價貨幣本金保本率",
+   "投資人類別",
+   "商品國內發行日",
+   "CODE 名稱",
+   "總代理",
+   "受託或銷售機構"
+  ],
+  "4-20": [
+   "年月",
+   "商品數",
+   "金額(百萬台幣)"
+  ],
+  "4-21": [
+   "年月",
+   "商品數",
+   "金額(百萬台幣)"
+  ],
+  "4-22": [
+   "年月",
+   "商品數",
+   "金額(百萬台幣)"
+  ],
+  "4-23": [
+   "年月",
+   "商品數",
+   "金額(百萬台幣)"
+  ],
+  "4-24": [
+   "年月",
+   "商品數",
+   "金額(百萬台幣)"
+  ],
+  "4-25": [
+   "年月",
+   "商品數",
+   "金額(百萬台幣)"
+  ],
+  "4-26": [
+   "年月",
+   "商品數",
+   "金額(百萬台幣)"
+  ],
+  "4-27": [
+   "年月",
+   "商品數",
+   "金額(百萬台幣)"
+  ],
+  "4-28": [
+   "年月",
+   "商品數",
+   "金額(百萬台幣)"
+  ],
+  "4-29": [
+   "年月",
+   "商品數",
+   "金額(百萬台幣)"
+  ],
+  "4-3": [
+   "資料日期",
+   "機構代碼",
+   "公司名稱",
+   "地址",
+   "電話"
+  ],
+  "4-4": [
+   "資料日期",
+   "受託或銷售機構代碼",
+   "受託或銷售機構名稱",
+   "受託或銷售之商品代號",
+   "受託或銷售之商品名稱",
+   "類別"
+  ],
+  "4-5": [
+   "資料日期",
+   "商品代號",
+   "商品名稱",
+   "日期",
+   "參考價格"
+  ],
+  "4-6": [
+   "資料日期",
+   "發行人/總代理人",
+   "發行機構",
+   "商品代號",
+   "商品名稱",
+   "幣別",
+   "配息日",
+   "配息率"
+  ],
+  "4-7": [
+   "公告訊息日期",
+   "發行人/總代理人",
+   "發行機構",
+   "保證機構",
+   "商品代號",
+   "商品名稱",
+   "訊息內容"
+  ],
+  "4-8": [
+   "資料日期",
+   "商品代號",
+   "商品名稱",
+   "計價幣別",
+   "終止生效日",
+   "計價貨幣本金保本率",
+   "投資人類別",
+   "發行機構",
+   "總代理"
+  ],
+  "4-9": [
+   "資料日期",
+   "商品代號",
+   "商品名稱",
+   "日期",
+   "參考價格"
+  ],
+  "5-1": [
+   "資料日期",
+   "期信事業代碼",
+   "期信事業名稱",
+   "基金代碼",
+   "基金中文簡稱",
+   "募集型態",
+   "基金類型",
+   "計價幣別",
+   "投資地區",
+   "投資標的"
+  ],
+  "5-10": [
+   "資料日期",
+   "資料年月",
+   "公司名稱",
+   "機構類別",
+   "已成立基金數"
+  ],
+  "5-11": [
+   "資料日期",
+   "期信事業",
+   "基金類型",
+   "計價幣別",
+   "投資區域",
+   "基金名稱",
+   "資料年月",
+   "基金規模(百萬)",
+   "規模市占率",
+   "基金淨值",
+   "受益權單位數",
+   "總受益人數"
+  ],
+  "5-12": [
+   "資料日期",
+   "期信事業",
+   "資料年月",
+   "基金規模(百萬)",
+   "計價幣別",
+   "基金名稱",
+   "申購金額",
+   "人數"
+  ],
+  "5-13": [
+   "資料日期",
+   "期信事業",
+   "基金名稱",
+   "資料月份",
+   "投資比例",
+   "投資區域",
+   "投資標的名稱",
+   "投資細項名稱"
+  ],
+  "5-16": [
+   "資料日期",
+   "基金數量",
+   "基金規模"
+  ],
+  "5-2": [
+   "資料日期",
+   "期信事業代碼",
+   "期信事業名稱",
+   "基金代碼",
+   "基金中文名稱",
+   "基金英文名稱",
+   "募集型態",
+   "基金類型",
+   "計價幣別",
+   "投資地區",
+   "投資標的"
+  ],
+  "5-3": [
+   "資料日期",
+   "銷售機構代碼",
+   "銷售機構名稱",
+   "基金代碼",
+   "基金名稱"
+  ],
+  "5-4": [
+   "資料日期",
+   "基金代碼",
+   "基金名稱",
+   "計價幣別",
+   "淨值",
+   "淨值日"
+  ],
+  "5-5": [
+   "資料日期",
+   "基金代碼",
+   "基金名稱",
+   "資料年月",
+   "投資區域名稱",
+   "投資比例(%)"
+  ],
+  "5-6": [
+   "資料年月",
+   "公司名稱",
+   "機構類別",
+   "已成立基金數"
+  ],
+  "5-7": [
+   "期信事業",
+   "基金名稱",
+   "申報日期",
+   "訊息內容"
+  ],
+  "5-8": [
+   "資料日期",
+   "期信事業",
+   "基金名稱",
+   "資料月份",
+   "期貨信託契約"
+  ],
+  "5-9": [
+   "資料日期",
+   "基金名稱",
+   "非營業日"
+  ],
+  "6-1": [
+   "資料日期",
+   "年度",
+   "證券代號",
+   "證券名稱",
+   "股東會日期",
+   "投票起日",
+   "投票迄日"
+  ],
+  "6-2": [
+   "資料日期",
+   "年度",
+   "證券代號",
+   "證券名稱",
+   "股東會日期",
+   "投票起日",
+   "投票迄日"
+  ],
+  "6-3": [
+   "資料日期",
+   "年度",
+   "證券代號",
+   "證券名稱",
+   "股東會類別",
+   "股東會日期",
+   "電子投票出席總股數佔股東會出席股數比例"
+  ]
+ },
+ "tdcc_history": [
+  "1-1",
+  "1-10",
+  "1-11",
+  "1-12",
+  "1-13",
+  "1-14",
+  "1-2",
+  "1-3",
+  "1-4",
+  "1-5",
+  "1-6",
+  "1-7",
+  "1-8-1",
+  "1-8-2",
+  "1-9",
+  "2-1",
+  "2-10",
+  "2-11",
+  "2-12",
+  "2-13",
+  "2-14",
+  "2-15",
+  "2-16",
+  "2-17",
+  "2-18",
+  "2-19",
+  "2-2",
+  "2-20",
+  "2-21",
+  "2-22",
+  "2-23",
+  "2-24",
+  "2-25",
+  "2-26",
+  "2-27",
+  "2-28",
+  "2-29",
+  "2-3",
+  "2-30",
+  "2-31",
+  "2-32",
+  "2-33",
+  "2-34",
+  "2-35",
+  "2-36",
+  "2-37",
+  "2-38",
+  "2-39",
+  "2-4",
+  "2-41",
+  "2-42",
+  "2-43",
+  "2-44",
+  "2-5",
+  "2-6",
+  "2-7",
+  "2-8",
+  "2-9",
+  "3-1",
+  "3-10",
+  "3-11",
+  "3-12",
+  "3-13",
+  "3-14",
+  "3-15",
+  "3-16",
+  "3-17",
+  "3-18",
+  "3-19",
+  "3-2",
+  "3-20",
+  "3-21",
+  "3-22",
+  "3-23",
+  "3-25",
+  "3-26",
+  "3-27",
+  "3-28",
+  "3-29",
+  "3-3",
+  "3-30",
+  "3-31",
+  "3-4",
+  "3-5",
+  "3-6",
+  "3-7",
+  "3-8",
+  "3-9",
+  "4-1",
+  "4-15",
+  "4-16",
+  "4-17",
+  "4-2",
+  "4-3",
+  "4-4",
+  "4-5",
+  "4-6",
+  "5-1",
+  "5-10",
+  "5-11",
+  "5-12",
+  "5-13",
+  "5-16",
+  "5-2",
+  "5-3",
+  "5-4",
+  "5-6",
+  "5-7",
+  "5-8",
+  "5-9"
+ ],
+ "ticks": [
+  "Dailydownload",
+  "DailydownloadCSV",
+  "DailydownloadCSV_B",
+  "DailydownloadCSV_C",
+  "Dailydownload_B",
+  "Dailydownload_C",
+  "OptionsDailydownload",
+  "OptionsDailydownloadCSV",
+  "delta_chinese"
+ ]
+}
