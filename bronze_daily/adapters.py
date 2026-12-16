@@ -1,5 +1,5 @@
 """Request contracts from the daily package and v093 official repair. No writes."""
-import csv,datetime as dt,io,json,re,html,http.client,urllib.parse
+import calendar,csv,datetime as dt,io,json,re,html,http.client,urllib.parse
 from . import ndc
 from .access import require as check, BACK, FREE, credentials
 DAILY = {
@@ -95,7 +95,14 @@ def market(b,k,d):
     for t in j.get('tables') or [j]:
         if not isinstance(t,dict):continue
         h=t.get('fields') or []
-        if not re.search(CUES[k],''.join(map(str,h))):continue
+        groups=t.get('groups') or []
+        group_names=' '.join(str(g.get('title','')) for g in groups if isinstance(g,dict))
+        signature=' '.join(map(str,h))
+        if k in ('margin','lending'):
+            if not re.search(CUES[k],signature+' '+group_names+' '+str(t.get('title',''))):continue
+            if not re.search('代號|代碼',signature) or '餘額' not in signature:continue
+            if groups:check(sum(int(g['span']) for g in groups)==len(h),'COLUMN_GROUPS')
+        elif not re.search(CUES[k],signature):continue
         rows=t.get('data') or []
         if len(rows)<(100 if k in ('prices_indices','prices','institutional') else 1):continue
         check(all(isinstance(r,list) and len(r)==len(h) for r in rows),'WIDTH')
@@ -123,6 +130,11 @@ def validate(s,k,d,b):
         return dict(period=d,rows=n)
     if s=='TDCC':
         a=json.loads(b);check(isinstance(a,list) and len(a)>100,'TDCC_SCOPE')
+        for r in a:
+            if '\ufeff資料日期' in r:
+                check('資料日期' not in r,'DUPLICATE_DATE_HEADER')
+                r['資料日期']=r.pop('\ufeff資料日期')
+            r['證券代號']=r['證券代號'].strip()
         dates={date8(r['資料日期']) for r in a}
         check(len(dates)==1 and max(dates)<=d,'TDCC_DATES')
         ok=all(r['證券代號'].strip() and str(r['持股分級']).strip() and all(str(r[c]).replace(',','').isdigit() for c in ('人數','股數')) for r in a)
@@ -130,11 +142,24 @@ def validate(s,k,d,b):
         check(len({(r['證券代號'],r['持股分級']) for r in a})==len(a),'DUPLICATE')
         period=max(dates)
         check((dt.date.fromisoformat(d)-dt.date.fromisoformat(period)).days<=12,'STALE_SNAPSHOT')
-        return dict(period=period,rows=len(a))
+        codes={}
+        for r in a:
+            g=int(r['持股分級'])
+            values=codes.setdefault(r['證券代號'],{})
+            check(g not in values,'DUPLICATE_LEVEL')
+            values[g]=tuple(int(str(r[c]).replace(',','')) for c in ('人數','股數'))
+        for v in codes.values():
+            check(set(v)==set(range(1,18)),'INCOMPLETE_LEVELS')
+            check(sum(v[i][0] for i in range(1,16))==v[17][0],'TDCC_PEOPLE')
+            check(sum(v[i][1] for i in range(1,16))-v[16][1]==v[17][1],'TDCC_SHARES')
+        return dict(period=period,rows=len(a),securities=len(codes),
+                    adjustment_rows=sum(bool(x[16][1]) for x in codes.values()))
     if s=='NDC':
         a=ndc.availability(ndc.parse_bundle(b))
         latest=max(x['last'] for x in a['series'] if x['last'])
-        age=(dt.date.fromisoformat(d)-dt.date.fromisoformat(latest+'-01')).days
+        first=dt.date.fromisoformat(latest+'-01')
+        end=first.replace(day=calendar.monthrange(first.year,first.month)[1])
+        age=(dt.date.fromisoformat(d)-end).days
         check(0<=age<=75,'STALE_SNAPSHOT')
         return dict(period=latest,rows=len(a['series']),series=a['series'])
     j=json.loads(b);check(j['status']==200,'FM_API');a=j['data']

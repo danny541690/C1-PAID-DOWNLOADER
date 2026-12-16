@@ -65,6 +65,12 @@ def pilot():
     d=Drive();_,p=locate(d);usage=d.about()
     require('limit' not in usage or int(usage['limit'])-int(usage['usage'])>4_000_000_000,'SPACE')
     folder_id=folder(d,p,'PILOT-'+DAY)
+    previous=one(d,p,'PILOT-49836129673.json')
+    require(previous['sha256Checksum']=='447f7f785e2cbfcc2de04b3c1b8fe540da1a67cc606e77e122fd51e4cc743275','PILOT_DRIFT')
+    baseline=json.loads(readback(d,previous))
+    prior={(r['source'],r['dataset'],r['requested']):r for r in baseline['rows']}
+    require(set(prior)==set(jobs(DAY)) and len(prior)==len(baseline['rows']),'UNIT_DRIFT')
+    info.update(parent_run=baseline['run'])
     accounts={s:account(s) for s in (FREE,BACK)}
     result=[];journal={};blocked={s:a['state'] for s,a in accounts.items() if a['state']!='READY'}
     for item in jobs(DAY):
@@ -75,7 +81,11 @@ def pilot():
                 if s not in journal:journal[s]=Journal(d,folder(d,folder_id,s),info)
                 if s in accounts and sum(r['calls'] for r in result if r['source']==s)+3>accounts[s]['limit']-accounts[s]['used']:
                     raise ValueError('LIMIT_HOLD')
-                out=journal[s].work(item)
+                before=prior[item]
+                out=journal[s].work(item,read_only=(s!=FREE or before.get('file') is not None))
+                if before.get('file'):
+                    require(out.get('existing') and not out['calls'] and all(before[x]==out.get(x) for x in ('file','sha256','bytes','folder','unit')),'PRIOR_DRIFT')
+                    out.update(previous=before['state'],previous_reason=before.get('reason'))
                 if out.get('reason') in ('HTTP_401','HTTP_403','HTTP_429','FM_402','FM_403','FM_429'):blocked[s]=out['reason']
         except Exception as e:
             out=dict(source=s,dataset=k,requested=date,calls=None,bytes=None,state='HOLD',reason=safe(e))

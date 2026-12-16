@@ -55,3 +55,24 @@ class Test(unittest.TestCase):
         with self.assertRaises(ValueError):a.validate(*self.item,self.b.replace(b'2330',b'2454'))
     def test_bad_width(self):
         with self.assertRaises(ValueError):a.market(encode(dict(date='20261216',fields=['市值'],data=[[1,2]])),'marketcap',p.DAY)
+    def test_margin(self):
+        header=['代號','餘額']
+        x=dict(date='20261216',fields=header,groups=[dict(title='融資',span=2)],data=[['2330',23]])
+        self.assertEqual(a.market(encode(x),'margin',p.DAY)['rows'],1)
+        x['groups'][0]['span']=1
+        with self.assertRaises(ValueError):a.market(encode(x),'margin',p.DAY)
+    def test_no_data_skip(self):
+        with patch.object(p,'fetch') as f:
+            with self.assertRaises(ValueError):self.journal().work(self.item,True)
+            f.assert_not_called()
+    def test_tdcc(self):
+        rows=[{'\ufeff資料日期':'20261211','證券代號':str(i)+' ','持股分級':str(j),'人數':15 if j==17 else 1,'股數':14 if j==17 else 1} for i in range(10) for j in range(1,18)]
+        self.assertEqual(a.validate('TDCC','distribution',p.DAY,encode(rows))['securities'],10)
+        rows[0]['股數']=2
+        with self.assertRaises(ValueError):a.validate('TDCC','distribution',p.DAY,encode(rows))
+    def test_ndc_lag(self):
+        obj={'series':[{'last':'2026-10'}]}
+        with patch.object(a.ndc,'parse_bundle'),patch.object(a.ndc,'availability',return_value=obj):
+            self.assertEqual(a.validate('NDC','business',p.DAY,b'')['period'],'2026-10')
+            obj['series'][0]['last']='2026-08'
+            with self.assertRaises(ValueError):a.validate('NDC','business',p.DAY,b'')
