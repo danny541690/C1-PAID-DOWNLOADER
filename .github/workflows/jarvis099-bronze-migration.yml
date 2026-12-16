@@ -1,23 +1,23 @@
-name: JARVIS 0.99 Bronze QA005
-run-name: QA005 Bronze ${{ inputs.mode }}
+name: JARVIS 0.99 Bronze QA006
+run-name: QA006 Bronze ${{ inputs.mode }}
 on:
   workflow_dispatch:
     inputs:
       mode:
         type: choice
-        description: Replay frozen evidence and isolate candidates only
+        description: Replay frozen evidence and inspect 80 samples only
         required: true
-        default: evidence-only
-        options: [evidence-only]
+        default: assessment-only
+        options: [assessment-only]
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: fd-bronze-qa-005
+  group: fd-bronze-qa-006
   cancel-in-progress: false
 jobs:
   repair:
-    if: github.repository == 'danny541690/C1-PAID-DOWNLOADER' && github.ref == 'refs/heads/codex/bronze-qa-005' && github.event_name == 'workflow_dispatch' && inputs.mode == 'evidence-only'
+    if: github.repository == 'danny541690/C1-PAID-DOWNLOADER' && github.ref == 'refs/heads/codex/bronze-qa-006' && github.event_name == 'workflow_dispatch' && inputs.mode == 'assessment-only'
     runs-on: ubuntu-24.04
     timeout-minutes: 340
     env:
@@ -29,18 +29,18 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 2
-      - name: Verify pinned QA004 parent and test offline
+      - name: Verify pinned QA005 parent and test offline
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$WORKFLOW_SHA" = "$GITHUB_SHA"
-          test "$(git show -s --format=%P HEAD)" = f648e4ae31302c7310ed2617e65a81da13c6698d
+          test "$(git show -s --format=%P HEAD)" = 4714ab43b794cf7b357f788cc9f38adf05c79d8a
           python3 -I -B - <<'PY'
           import re,subprocess
           diff = subprocess.check_output(["git","diff","--no-renames","--name-status","-z","HEAD^","HEAD"]).decode().split("\0")[:-1]
-          allowed = r"(?:bronzeqa/qa005|bronzeqa_tests/test_qa005)[.]py"
+          allowed = r"(?:bronzeqa/qa006|bronzeqa_tests/test_qa006)[.]py"
           wf = ".github/workflows/jarvis099-bronze-migration.yml"
-          if len(diff)%2 or not {"bronzeqa/qa005.py",wf}.issubset(diff[1::2]):
+          if len(diff)%2 or not {"bronzeqa/qa006.py",wf}.issubset(diff[1::2]):
               raise SystemExit("unexpected patch")
           for op,path in zip(diff[::2],diff[1::2]):
               if (op=="M" and path==wf) or (op=="A" and re.fullmatch(allowed,path)):
@@ -49,11 +49,11 @@ jobs:
           PY
           (cd scripts/jarvis099_bronze_migration && python3 -B -m unittest discover -p 'test_*.py')
           python3 -B -m unittest discover -s bronzeqa_tests -p 'test_*.py'
-      - name: Verify replacements and save unresolved cases privately
+      - name: Verify Bronze receipts and sample content privately
         id: correction
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
           QA_MODE: ${{ inputs.mode }}
-        run: python3 -B -m bronzeqa.qa005
+        run: python3 -B -m bronzeqa.qa006
