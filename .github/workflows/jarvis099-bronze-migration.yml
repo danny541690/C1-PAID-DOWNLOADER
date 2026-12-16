@@ -1,46 +1,36 @@
-name: JARVIS 0.99 Bronze migration
-run-name: Bronze / ${{ inputs.mode }}
+name: Bronze daily isolated validation
+run-name: Daily validation / ${{ inputs.mode }}
 on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Explicit task mode
+        description: Private account and source validation
         type: choice
+        options: [daily-access]
         required: true
-        default: inspect
-        options: [inspect, migrate, resume, plan-repair41, repair41, resume-repair41, publish-only]
-concurrency:
-  group: fd-bronze-mig-001
-  cancel-in-progress: false
 permissions:
   contents: read
-  actions: write
+concurrency:
+  group: jarvis-099-bronze-daily
+  cancel-in-progress: false
 jobs:
-  controller:
-    if: github.repository == 'danny541690/C1-PAID-DOWNLOADER' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    timeout-minutes: 340
-    env:
-      PYTHONDONTWRITEBYTECODE: '1'
+  pilot:
+    if: github.repository == 'danny541690/C1-PAID-DOWNLOADER' && github.ref == 'refs/heads/codex/bronze-daily-001-pilot' && github.event_name == 'workflow_dispatch' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Check revision and isolated regression suite
-        working-directory: scripts/jarvis099_bronze_migration
-        run: |
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test -s controller.py
-          test -f test_controller.py
-          python3 -m unittest discover -p 'test_*.py'
-      - name: Run single publisher and bounded workers
-        working-directory: scripts/jarvis099_bronze_migration
+      - name: Account preflight
+        if: inputs.mode == 'daily-access'
         env:
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
-          GH_TOKEN: ${{ github.token }}
-          R3_MODE: ${{ inputs.mode }}
-          WORKFLOW_SHA: ${{ github.workflow_sha }}
-        run: python3 controller.py
+          FINMIND_FREE_TOKEN: ${{ secrets.FINMIND_FREE_TOKEN }}
+          FINMIND_BACKER_TOKEN: ${{ secrets.FINMIND_BACKER_TOKEN }}
+          BRONZE_ID: ${{ secrets.BRONZE_ID }}
+          ENABLED: ${{ vars.BRONZE_DAILY_ENABLED }}
+        run: python3 -B -m bronze_daily.access
