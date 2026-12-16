@@ -6,7 +6,7 @@ on:
       mode:
         description: Private account and source validation
         type: choice
-        options: [daily-access, daily-pilot]
+        options: [daily-access, daily-pilot, daily-index]
         required: true
 permissions:
   contents: read
@@ -24,6 +24,14 @@ jobs:
           persist-credentials: false
       - name: Offline replay and policy tests
         run: python3 -B -m unittest bronze_daily.test_pilot
+      - name: Read immutable source metadata
+        if: inputs.mode == 'daily-index'
+        env:
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+        run: python3 -B -m bronze_daily.inventory
       - name: Private validation
         if: inputs.mode == 'daily-access' || inputs.mode == 'daily-pilot'
         env:
