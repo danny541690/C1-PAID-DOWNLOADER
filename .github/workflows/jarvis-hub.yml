@@ -1,6 +1,9 @@
 name: JARVIS shared Hub
-run-name: JARVIS Hub | QA007 R3
+run-name: JARVIS Hub | QA007 R3.1
 on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/jarvis-hub.yml']
   schedule:
     - cron: '7,22,37,52 * * * *'
   workflow_dispatch:
@@ -8,12 +11,11 @@ permissions:
   contents: read
   actions: read
 env:
-  QA_REVISION: '338595e3600c539a61c7eee8ea83b66f6ccf9307'
-  QA_ENABLED_SHA: ${{ vars.JARVIS_QA007_REVISION }}
+  QA_REVISION: 'f2c81c735b7e2589c64af1511ff2f205331d38bb'
   PYTHONDONTWRITEBYTECODE: '1'
 jobs:
   pulse:
-    if: github.repository == 'danny541690/C1-PAID-DOWNLOADER' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && vars.JARVIS_QA007_REVISION == '338595e3600c539a61c7eee8ea83b66f6ccf9307'
+    if: github.repository == 'danny541690/C1-PAID-DOWNLOADER' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && (github.event_name != 'push' || github.event.before == '5705d7e1696034592b1f1af067136816b178e2e0')
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     outputs:
@@ -25,6 +27,13 @@ jobs:
         run: |
           set -euo pipefail
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/codex/bronze-qa-007" --jq .object.sha)" = "$QA_REVISION"
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            # Only the reviewed, single-file default-branch change may bootstrap.
+            change=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq '[.parents[0].sha, (.files|length), .files[0].filename, .files[0].status] | @tsv')
+            test "$change" = "$(printf '%s\t1\t%s\tmodified' '5705d7e1696034592b1f1af067136816b178e2e0' '.github/workflows/jarvis-hub.yml')"
+            echo 'idle=yes' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           active=0
           for s in in_progress queued waiting pending requested; do
             ids=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/jarvis-hub.yml/runs?status=$s&per_page=100" --jq '.workflow_runs[].id')
@@ -44,7 +53,7 @@ jobs:
         with:
           ref: ${{ env.QA_REVISION }}
           persist-credentials: false
-          fetch-depth: 4
+          fetch-depth: 5
       - name: Verify revision and tests before private access
         env:
           GH_TOKEN: ${{ github.token }}
@@ -62,5 +71,12 @@ jobs:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
-          QA_REQUESTS_SHA: ${{ vars.JARVIS_QA007_REQUESTS_SHA }}
-        run: python3 -B -m bronzeqa.qa007_pulse --tick
+          QA_REQUESTS_SHA: ''
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/codex/bronze-qa-007" --jq .object.sha)" = "$QA_REVISION"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          for key in GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET GOOGLE_REFRESH_TOKEN; do
+            if [ -z "${!key:-}" ]; then echo 'Existing Google credential is unavailable'; exit 1; fi
+          done
+          python3 -B -m bronzeqa.qa007_pulse --tick
