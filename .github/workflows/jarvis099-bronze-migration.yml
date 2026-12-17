@@ -1,59 +1,129 @@
-name: JARVIS 0.99 Bronze QA006
-run-name: QA006 Bronze ${{ inputs.mode }}
+name: JARVIS 0.99 Bronze QA007 R2
+run-name: QA007 R2 | ${{ inputs.mode }}
 on:
   workflow_dispatch:
     inputs:
       mode:
         type: choice
-        description: Replay frozen evidence and inspect 80 samples only
         required: true
-        default: assessment-only
-        options: [assessment-only]
+        options: [qa007-r2]
+      revision:
+        description: Approved QA007 implementation SHA
+        type: string
+        required: true
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: fd-bronze-qa-006
+  group: fd-bronze-qa-007
   cancel-in-progress: false
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+  IMPLEMENTATION_SHA: ${{ inputs.revision }}
+  WORKFLOW_SHA: ${{ github.workflow_sha }}
+  QA_MODE: ${{ inputs.mode }}
 jobs:
-  repair:
-    if: github.repository == 'danny541690/C1-PAID-DOWNLOADER' && github.ref == 'refs/heads/codex/bronze-qa-006' && github.event_name == 'workflow_dispatch' && inputs.mode == 'assessment-only'
+  stage1:
+    if: github.repository == 'danny541690/C1-PAID-DOWNLOADER' && github.ref == 'refs/heads/codex/bronze-qa-007' && github.event_name == 'workflow_dispatch' && inputs.mode == 'qa007-r2' && inputs.revision == github.sha && github.run_attempt == '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 340
     env:
-      PYTHONDONTWRITEBYTECODE: '1'
-      WORKFLOW_SHA: ${{ github.workflow_sha }}
-    steps:
+      QA_JOB: '1'
+    outputs:
+      more: ${{ steps.hub.outputs.more }}
+    steps: &qa007
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 2
-      - name: Verify pinned QA005 parent and test offline
+      - name: Verify the branch, parent, change scope and isolated tests
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$WORKFLOW_SHA" = "$GITHUB_SHA"
-          test "$(git show -s --format=%P HEAD)" = 4714ab43b794cf7b357f788cc9f38adf05c79d8a
-          python3 -I -B - <<'PY'
-          import re,subprocess
-          diff = subprocess.check_output(["git","diff","--no-renames","--name-status","-z","HEAD^","HEAD"]).decode().split("\0")[:-1]
-          allowed = r"(?:bronzeqa/qa006|bronzeqa_tests/test_qa006)[.]py"
-          wf = ".github/workflows/jarvis099-bronze-migration.yml"
-          if len(diff)%2 or not {"bronzeqa/qa006.py",wf}.issubset(diff[1::2]):
-              raise SystemExit("unexpected patch")
-          for op,path in zip(diff[::2],diff[1::2]):
-              if (op=="M" and path==wf) or (op=="A" and re.fullmatch(allowed,path)):
-                  continue
-              raise SystemExit("unexpected change")
-          PY
+          test "$IMPLEMENTATION_SHA" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = 776746eaf090e4604152c684f52f6e5f14961d10
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/codex/bronze-qa-007" --jq .object.sha)" = "$GITHUB_SHA"
+          unset GH_TOKEN
+          python3 -B -c 'import os; from bronzeqa.qa007 import admission; admission(os.environ)'
           (cd scripts/jarvis099_bronze_migration && python3 -B -m unittest discover -p 'test_*.py')
           python3 -B -m unittest discover -s bronzeqa_tests -p 'test_*.py'
-      - name: Verify Bronze receipts and sample content privately
-        id: correction
+      - name: Verify Bronze and commit private readbacks
+        id: hub
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
-          QA_MODE: ${{ inputs.mode }}
-        run: python3 -B -m bronzeqa.qa006
+        run: python3 -B -m bronzeqa.qa007 run --resume-auto
+  stage2:
+    needs: stage1
+    if: success() && needs.stage1.outputs.more == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    env:
+      QA_JOB: '2'
+    outputs:
+      more: ${{ steps.hub.outputs.more }}
+    steps: *qa007
+  stage3:
+    needs: stage2
+    if: success() && needs.stage2.outputs.more == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    env:
+      QA_JOB: '3'
+    outputs:
+      more: ${{ steps.hub.outputs.more }}
+    steps: *qa007
+  stage4:
+    needs: stage3
+    if: success() && needs.stage3.outputs.more == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    env:
+      QA_JOB: '4'
+    outputs:
+      more: ${{ steps.hub.outputs.more }}
+    steps: *qa007
+  stage5:
+    needs: stage4
+    if: success() && needs.stage4.outputs.more == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    env:
+      QA_JOB: '5'
+    outputs:
+      more: ${{ steps.hub.outputs.more }}
+    steps: *qa007
+  stage6:
+    needs: stage5
+    if: success() && needs.stage5.outputs.more == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    env:
+      QA_JOB: '6'
+    outputs:
+      more: ${{ steps.hub.outputs.more }}
+    steps: *qa007
+  stage7:
+    needs: stage6
+    if: success() && needs.stage6.outputs.more == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    env:
+      QA_JOB: '7'
+    outputs:
+      more: ${{ steps.hub.outputs.more }}
+    steps: *qa007
+  stage8:
+    needs: stage7
+    if: success() && needs.stage7.outputs.more == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    env:
+      QA_JOB: '8'
+    outputs:
+      more: ${{ steps.hub.outputs.more }}
+    steps: *qa007
