@@ -89,13 +89,14 @@ def native(s, k, t, b, v, known=None):
                     if number(r[col]) is None:
                         missing[col] += 1
     elif s == "MOPS":
-        codes = sorted(
-            set(
-                re.findall(
-                    r"<tr\b[^>]*>\s*<td\b[^>]*>\s*(\d{4,6})\s*</td>", decode(b), re.I
-                )
-            )
-        )
+        codes = list(v["issuers"])
+        fields = v["fields"]
+        sessions = {
+            "issued": v["issued"],
+            "partition": v["partition"],
+            "unit": v["unit"],
+            "content_sha": v["content_sha"],
+        }
     else:
         raise ValueError("NO_CONTENT_RULE")
     require(

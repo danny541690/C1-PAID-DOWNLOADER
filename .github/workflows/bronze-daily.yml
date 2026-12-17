@@ -28,7 +28,7 @@ jobs:
       - run: python -B -m unittest discover -s bronze_daily -t .
   cycle1:
     needs: verify
-    if: github.repository == 'danny541690/C1-PAID-DOWNLOADER' && ((github.event_name == 'push' && github.ref == 'refs/heads/codex/bronze-daily-001-r2' && github.event.head_commit.message == 'R3 controlled initial Bronze update') || (github.ref == 'refs/heads/main' && vars.BRONZE_DAILY_ENABLED == 'YES' && (github.event_name == 'schedule' || inputs.mode == 'update')))
+    if: github.repository == 'danny541690/C1-PAID-DOWNLOADER' && ((github.event_name == 'push' && github.ref == 'refs/heads/codex/bronze-daily-001-r2' && github.event.before == '6ab2c9af339ea875bfd7509c4e988fab3465abba' && github.event.head_commit.message == 'R3 reconcile monthly reports and incomplete public reads') || (github.ref == 'refs/heads/main' && vars.BRONZE_DAILY_ENABLED == 'YES' && (github.event_name == 'schedule' || inputs.mode == 'update')))
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -42,6 +42,7 @@ jobs:
       - name: Reconcile verified Bronze scope and persist private receipts
         id: run
         env:
+          R3_REPAIR: ${{ github.event_name == 'push' }}
           R3_FIRST: ${{ github.event_name == 'push' }}
           ENABLED: ${{ vars.BRONZE_DAILY_ENABLED }}
           WORKFLOW_SHA: ${{ github.workflow_sha }}

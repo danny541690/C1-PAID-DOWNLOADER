@@ -48,7 +48,7 @@ def route(s,k,d,scope=''):
     if ((s in EVENTS and k in dict(EVENTS[s])) or (s=='MOPS' and k in REPORT)
         or (s==BACK and k not in SETS) or (s in ('TDCC','TAIFEX') and k.startswith(('api_','form_','annual_','tick_')))):
         return request(s,k,d,scope)
-    check(not scope,'UNEXPECTED_SCOPE')
+    check(not scope or (s=='MOPS' and k in ('sii','otc') and scope=='1'),'UNEXPECTED_SCOPE')
     slash=d.replace('-','/')
     if s in DAILY:
         _,path,args=next(t for t in DAILY[s] if t[0]==k)
@@ -58,7 +58,7 @@ def route(s,k,d,scope=''):
         return 'https://www.taifex.com.tw/cht/3/'+k+'DataDown',ENC(dict(down_type='1',queryStartDate=slash,queryEndDate=slash,commodity_id='all',commodity_id2='')).encode()
     if s=='MOPS' and k in ('sii','otc'):
         y,m=map(int,d.split('-'))
-        return f'https://mopsov.twse.com.tw/nas/t21/{k}/t21sc03_{y-1911}_{m}_0.html',None
+        return f'https://mopsov.twse.com.tw/nas/t21/{k}/t21sc03_{y-1911}_{m}_{scope or 0}.html',None
     if s=='TDCC' and k=='distribution':return 'https://openapi.tdcc.com.tw/v1/opendata/1-5',None
     if s=='NDC' and k=='business':return ndc.ZIP_URL,None
     check((s==BACK and k in SETS) or (s==FREE and re.fullmatch('price_[0-9]{4,6}',k)),'BAD_SOURCE')
@@ -133,11 +133,8 @@ def validate(s,k,d,b,scope=''):
         check(('履約價' in ''.join(rows[0]))==(k=='opt'),'CONTRACT')
         return dict(period=d,rows=len(rows)-1,fields=rows[0])
     if s=='MOPS':
-        y,m=map(int,d.split('-'));t=decode(b)
-        plain=re.sub(r'\s','',html.unescape(re.sub('<[^>]+>',' ',t)))
-        n=len(set(re.findall(r'<tr\b[^>]*>\s*<td\b[^>]*>\s*(\d{4,6})\s*</td>',t,re.I)))
-        check(n>100 and '營業收入' in plain and re.search(fr'{y-1911}年0?{m}月',plain),'MONTH_OR_SCHEMA')
-        return dict(period=d,rows=n)
+        from .revenue import monthly
+        return monthly(k,d,decode(b),scope)
     if s=='TDCC':
         a=json.loads(b);check(isinstance(a,list) and len(a)>100,'TDCC_SCOPE')
         for r in a:

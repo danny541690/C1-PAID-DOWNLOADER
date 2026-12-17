@@ -221,6 +221,31 @@ def parse(m, b, pilot=None):
         v = validate(s, k, pilot["requested"], b)
         require(v["period"] == pilot["period"], "PILOT_PERIOD")
         add(k, v["period"], v["rows"], "PILOT", requested=pilot["requested"])
+    elif n.startswith("R3_"):
+        # Check the name against the content hash AND a registered logical request.
+        from .plan import registry
+        from .transfer import logical, admissible
+
+        k, t, tag, digest, ext = re.fullmatch(
+            r"R3_([A-Za-z0-9_]+)_([0-9]{4}-[0-9]{2}(?:-[0-9]{2})?)_([a-f0-9]{16})_([a-f0-9]{64})\.(json|html|csv)",
+            n,
+        ).groups()
+        require(
+            digest == sha(b)
+            and t[:7] == m["month"]
+            and ext == {"MOPS": "html", "TAIFEX": "csv"}.get(s, "json"),
+            "FILE_IDENTITY",
+        )
+        matched = [
+            dict(r, scope=part, period=t)
+            for r in registry()
+            if (r["source"], r["dataset"]) == (s, k)
+            for part in (("", "1") if s == "MOPS" else ("",))
+            if logical(dict(r, scope=part, period=t))[:16] == tag
+        ]
+        require(len(matched) == 1, "REQUEST_IDENTITY")
+        v = admissible(b, matched[0])
+        add(k, t, v["rows"], "R3_READBACK", scope=matched[0]["scope"], proof=v)
     elif s in (BACK, FREE):
         k, scope, a, end = n.split("__")[:4]
         raw, days = fm_data(k, b)
@@ -264,6 +289,33 @@ def parse(m, b, pilot=None):
                     k = f.split("_")[1]
                     y, mo = re.search(r"(\d{3})年\s*(\d+)月份", decode(raw)).groups()
                     t = f"{int(y) + 1911}-{int(mo):02}"
+                    from .adapters import route
+
+                    u = [
+                        r
+                        for r in units
+                        if r.get("sha256") == h and int(r.get("bytes", 0)) == len(raw)
+                    ]
+                    require(len(u) == 1, "MEMBER_DIGEST")
+                    parts = [
+                        part
+                        for part in ("", "1")
+                        if u[0]["url"] == route(s, k, t, part)[0]
+                    ]
+                    require(len(parts) == 1, "PARTITION")
+                    v = validate(s, k, t, raw, parts[0])
+                    add(
+                        k,
+                        t,
+                        v["rows"],
+                        "ARCHIVE",
+                        f,
+                        h,
+                        scope=parts[0],
+                        issued=v["issued"],
+                        content_sha=v["content_sha"],
+                    )
+                    continue
                 else:
                     a = [
                         u for u in units if u.get("sha256", u.get("member_sha256")) == h
@@ -534,7 +586,11 @@ def seed(d, p, metas):
             and m["parents"] == index["files"][i]["parents"]
             and m["name"] == index["files"][i]["name"]
         ):
-            if not any(e[1] == "WRONG_PERIOD" for e in v["errors"]) and "bytes" in v:
+            if (
+                m["source"] != "MOPS"
+                and not any(e[1] == "WRONG_PERIOD" for e in v["errors"])
+                and "bytes" in v
+            ):
                 cached[i] = v
     for i, r in prior["records"].items():
         m = metas.get(i)

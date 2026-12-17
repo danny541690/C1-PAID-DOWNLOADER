@@ -175,9 +175,10 @@ def observations(setup, cache, prior):
         if i in cache:
             row = cache[i]
             for a in row["observed"]:
-                out[s, a["dataset"], a["period"]].append(
-                    [i, a["kind"], a["sha256"], a["member"]]
-                )
+                slot = (s, a["dataset"], a["period"])
+                if a.get("scope"):
+                    slot += (a["scope"],)
+                out[slot].append([i, a["kind"], a["sha256"], a["member"]])
             if row["errors"]:
                 issues.append([i, row["errors"]])
                 critical = [

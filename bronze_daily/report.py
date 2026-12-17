@@ -154,7 +154,9 @@ def render(before, mask, results, ledger, info, sub, execution):
                 [
                     r
                     for r in results.values()
-                    if params(r["unit"])[:2] == [s, k] and r["reason"] == "CAPTURED"
+                    if params(r["unit"])[:2] == [s, k]
+                    and r["reason"] == "CAPTURED"
+                    and not r.get("recheck_only")
                 ]
                 if phase == "AFTER"
                 else []
@@ -210,12 +212,18 @@ def render(before, mask, results, ledger, info, sub, execution):
                     drive_receipts="https://drive.google.com/drive/folders/" + sub,
                 )
             )
+    from .gate import assess
+
+    status, research = assess(
+        before, mask, b, execution, sum(r["sent"] is True for r in ledger)
+    )
     summary = dict(
         info,
         finished=stamp(),
         execution_status=execution,
-        data_status="PARTIAL",
-        research_ready="unknown",
+        data_status=status,
+        research_ready="unknown" if research["usable"] is None else research["usable"],
+        research=research,
         raw_authorized=False,
         period_status=checks,
         denominator="dataset-period review slots; no inferred security coverage",
@@ -225,14 +233,28 @@ def render(before, mask, results, ledger, info, sub, execution):
         outcomes=collections.Counter(r["reason"] for r in results.values()),
         acceptance_mask_hash=sha(encode(mask)),
         captured=collections.Counter(
-            r["unit"]["source"] for r in results.values() if r["reason"] == "CAPTURED"
+            r["unit"]["source"]
+            for r in results.values()
+            if r["reason"] == "CAPTURED" and not r.get("recheck_only")
         ),
         reviewed_downloads=sum(
-            bool(r.get("independent_readback")) for r in results.values()
+            bool(r.get("independent_readback"))
+            for r in results.values()
+            if not r.get("recheck_only")
+        ),
+        rechecked_prior=sum(
+            bool(r.get("independent_readback"))
+            for r in results.values()
+            if r.get("recheck_only")
+        ),
+        version_evidence=collections.Counter(
+            r["revision_check"]
+            for r in results.values()
+            if r.get("independent_readback")
         ),
         pilot_reused=before.get("pilot_reused"),
         calendar_status="See CALENDARS.json",
-        free="UNKNOWN",
+        free=research["free"],
         unresolved="Native security, contract, publication, field and PIT applicability remain open.",
     )
     return (

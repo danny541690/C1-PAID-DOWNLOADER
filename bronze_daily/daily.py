@@ -210,18 +210,60 @@ def may_continue(seq, hours, idle):
 
 
 def independent(d, result):
-    m = private(d.get(result["file"]))
+    """A monotone Drive metadata revision triggers a fresh, fenced byte comparison.
+    Never accept a different ID, name, path, modified time, content, or logical key.
+    """
+    fid = result["file"]
+    u = result["unit"]
+    m = private(d.get(fid))
+    ext = {"TAIFEX": "csv", "MOPS": "html"}.get(u["source"], "json")
+    expected = (
+        f"R3_{u['dataset']}_{u['period']}_{logical(u)[:16]}_{result['sha256']}.{ext}"
+    )
+    props = m.get("appProperties") or {}
     require(
-        m["parents"] == [result["folder"]]
+        m["id"] == fid == result["reserved_id"]
+        and result["key"] == logical(u)
+        and m["name"] == expected
+        and m["parents"] == [result["folder"]] == [result["parent"]]
         and m["sha256Checksum"] == result["sha256"]
         and int(m["size"]) == result["bytes"]
-        and str(m["version"]) == str(result.get("version", m["version"])),
+        and int(m["version"]) >= int(result["version"])
+        and m["modifiedTime"] == result.get("stored_at", m["modifiedTime"])
+        and props.get("key") == result["key"]
+        and props.get("sha") == result["sha256"]
+        and props.get("reason") == "CAPTURED",
         "AFTER_DRIFT",
     )
     b = readback(d, m)
-    proof = admissible(b, result["unit"])
+    proof = admissible(b, u)
     require(proof == result["proof"], "AFTER_SCHEMA")
-    return dict(result, independent_readback=True, post_read_at=stamp())
+    end = private(d.get(fid))
+    require(
+        all(
+            end[f] == m[f]
+            for f in (
+                "id",
+                "name",
+                "parents",
+                "size",
+                "sha256Checksum",
+                "version",
+                "modifiedTime",
+                "appProperties",
+            )
+        ),
+        "UNSTABLE_REVISION",
+    )
+    return dict(
+        result,
+        independent_readback=True,
+        post_read_at=stamp(),
+        verified_version=m["version"],
+        revision_check="REVALIDATED_IDENTICAL_CONTENT"
+        if str(m["version"]) != str(result["version"])
+        else "SAME_VERSION",
+    )
 
 
 def issue_all(lease, stage, info, before, transport, results, mask, deadline):
@@ -338,7 +380,7 @@ def issue_all(lease, stage, info, before, transport, results, mask, deadline):
     return sum(map(len, queues.values())), mask
 
 
-def gather(d, base, info):
+def gather(d, base, info, keys=None):
     files = unique(d, one(d, base, "requests")["id"])
 
     def receipt(m):
@@ -346,7 +388,15 @@ def gather(d, base, info):
 
     with ThreadPoolExecutor(14) as pool:
         a = list(
-            pool.map(receipt, [m for n, m in files.items() if n.endswith(".receipt")])
+            pool.map(
+                receipt,
+                [
+                    m
+                    for n, m in files.items()
+                    if n.endswith(".receipt")
+                    and (keys is None or n.partition("-")[0] in keys)
+                ],
+            )
         )
     return [r for r in a if r["update_id"] == info["update_id"]]
 
@@ -381,6 +431,7 @@ def deliver(d, sub, stage, info, before, mask, results, ledger):
                         "dataset",
                         "frequency",
                         "period",
+                        "scope",
                         "status",
                         "reason",
                         "observed",
@@ -390,7 +441,7 @@ def deliver(d, sub, stage, info, before, mask, results, ledger):
                 for r in gaps
             ]
         ),
-        "ERRORS.jsonl": b"".join(encode(r) + b"\n" for r in errors),
+        "ERRORS.jsonl": b"".join(encode(r) + b"\n" for r in errors) or b"\n",
         "AFTER.json.gz": pack(checked),
         "REQUESTS.json.gz": pack(ledger),
         "SUMMARY.json": encode(summary),
@@ -403,8 +454,9 @@ def deliver(d, sub, stage, info, before, mask, results, ledger):
         "GitHub " + info["url"],
         "",
         "已保存更新前基準和驗收範圍。各期缺口見 GAPS.csv，未證明歷史母體的資料集不計整期通過率。",
-        f"資料請求共 {summary['requests']} 次，下載回應 {summary['source_bytes']} bytes。重新從 Drive 查驗通過 {summary['reviewed_downloads']} 份新原件的檔案、日期與結構。",
+        f"資料請求共 {summary['requests']} 次，下載回應 {summary['source_bytes']} bytes。重新從 Drive 查驗通過 {summary['reviewed_downloads']} 份本輪新原件的檔案、日期與結構。",
         "",
+        f"另有 {summary['rechecked_prior']} 份前輪既存檔案由本輪重新讀回確認。不重計為新增。",
         "證券歷史身分、契約母體、未成交欄位適用性、公布與修訂時點尚待查證。Free 仍需先證明真缺口，未申請新增付費。",
     ]
     docs["SUMMARY.md"] = "\n".join(text).encode()
@@ -440,6 +492,10 @@ def run():
     info["job"] = int(os.environ["ROUND"])
     d = Drive()
     root, p = locate(d)
+    repair = (
+        os.getenv("R3_REPAIR") == "true"
+        and ref == "refs/heads/codex/bronze-daily-001-r2"
+    )
     lease = Lease(d, p, info)
     base = lease.base
     a = lease.prev.get("active")
@@ -466,7 +522,10 @@ def run():
             used=None,
             result=None,
         )
+        if repair:
+            a["repair_parent"] = lease.prev["latest"]
         lease.publish(a, lease.prev.get("latest"))
+    require(repair == ("repair_parent" in a), "REPAIR_SCOPE")
     sub = a["sub"]
     a["seq"] += 1
     info.update(
@@ -497,12 +556,19 @@ def run():
     receipt = None
     summary = None
     if "BEFORE.json.gz" not in names:
-        scan, done = scan_after_seed(d, root, p, sub, info, deadline)
+        if repair:
+            from .followup import plan_repair
+
+            scan = plan_repair(d, root, base, sub, info, a["repair_parent"])
+            done = len(scan["scope"])
+        else:
+            scan, done = scan_after_seed(d, root, p, sub, info, deadline)
         progress = ["scan", done]
         remaining = "waiting for inventory"
         if scan:
-            before = freeze(d, p, sub, info, scan)
+            before = scan if repair else freeze(d, p, sub, info, scan)
             a["phase"] = "TRANSFER"
+            a["before_sha"] = one(d, sub, "BEFORE.json.gz")["sha256Checksum"]
             progress = ["frozen", before["universe"]]
             a["used"] = before["budget"]
             remaining = len(before["work"])
@@ -512,7 +578,12 @@ def run():
         require(
             before["info"]["cutoff"] == a["cutoff"]
             and before["info"]["commit"] == info["commit"]
-            and before["config"] == CONFIG,
+            and before["config"] == CONFIG
+            and before["universe"] == sha(encode(before["scope"]))
+            and (
+                not a.get("before_sha")
+                or a["before_sha"] == names["BEFORE.json.gz"]["sha256Checksum"]
+            ),
             "BEFORE_DRIFT",
         )
         if a["result"]:
@@ -524,8 +595,42 @@ def run():
             if "ACCEPTANCE_MASK.json" in names
             else None
         )
+        if a.get("mask_sha"):
+            require(mask and sha(encode(mask)) == a["mask_sha"], "MASK_DRIFT")
+        if repair:
+            info.update(
+                repair_of=before["info"]["repair_of"],
+                original_cutoff=before["info"]["original_cutoff"],
+            )
+            info["reconciled_keys"] = [
+                logical(x) for x in before["work"] if x["source"] != "MOPS"
+            ]
+            if not mask:
+                mask = dict(
+                    before["inherited_mask"],
+                    at=stamp(),
+                    update_id=info["update_id"],
+                    universe=before["universe"],
+                    inherited_from=info["repair_of"],
+                )
+                record(d, sub, "ACCEPTANCE_MASK.json", mask)
+                mask = load(d, sub, "ACCEPTANCE_MASK.json")
+            require(
+                mask["capabilities"] == before["inherited_mask"]["capabilities"]
+                and mask["universe"] == before["universe"],
+                "MASK_DRIFT",
+            )
         if a["phase"] == "AFTER":
-            ledger = gather(d, base, info)
+            ledger = gather(d, base, info, {logical(x) for x in before["work"]})
+            if repair:
+                from .followup import linked
+
+                ref = next(
+                    t for t in before["attachments"] if t["name"] == "RECHECK.json.gz"
+                )
+                inherited = linked(d, sub, ref)
+                require(not set(result) & set(inherited), "RECHECK_COLLISION")
+                result.update(inherited)
             summary, receipt = deliver(
                 d, sub, stage, info, before, mask, result, ledger
             )
@@ -533,13 +638,31 @@ def run():
             progress = ["delivered", receipt["sha256"]]
             a["phase"] = "DONE"
         else:
+            if a["phase"] == "SCAN" and a["used"] is None:
+                a["used"] = dict(before["budget"])
             require(a["used"] is not None, "CANNOT_RESTORE_BUDGET")
             transfer = Transport(
                 d, root, base, info, a["used"], before["login"], before["work"]
             )
+            transfer.restore(before["work"])
             remaining, mask = issue_all(
                 lease, stage, info, before, transfer, result, mask, deadline
             )
+            a["mask_sha"] = sha(encode(mask))
+            if (
+                not remaining
+                and any(r["reason"].startswith("RECONCILE_") for r in result.values())
+                and not a.get("recovery_checked")
+            ):
+                a["recovery_checked"] = True
+                unresolved = {
+                    k: v
+                    for k, v in result.items()
+                    if v["reason"].startswith("RECONCILE_")
+                }
+                record(d, stage, "RECONCILE.json.gz", unresolved)
+                result = {k: v for k, v in result.items() if k not in unresolved}
+                remaining = len(unresolved)
             a["result"] = record(d, stage, "RESULTS.json.gz", result)
             progress = [
                 "captured",
@@ -567,7 +690,7 @@ def run():
         report=receipt,
         at=stamp(),
         execution_status=state,
-        data_status="PARTIAL",
+        data_status=summary["data_status"] if summary else "PARTIAL",
         raw_authorized=False,
     )
     latest = record(d, stage, "CHECKPOINT.json", checkpoint)

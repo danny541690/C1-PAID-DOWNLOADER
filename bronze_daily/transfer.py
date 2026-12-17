@@ -88,7 +88,9 @@ def request(row, maxbytes):
     if s in (FREE, BACK):
         require(u.netloc == "api.finmindtrade.com" and credentials(s), "TOKEN_MISSING")
         headers["Authorization"] = "Bearer " + credentials(s)
-    c = http.client.HTTPSConnection(u.netloc, timeout=30)
+    c = http.client.HTTPSConnection(
+        u.netloc, timeout=75 if s in (*DAILY, "TAIFEX") else 30
+    )
     src = dict(
         url=url,
         body_sha=sha(body or b""),
@@ -239,6 +241,35 @@ def resume_capture(d, intent):
     )
 
 
+def retry_safe(d, last, x):
+    # Only public read-only requests with a terminal ledger entry and no stored payload.
+    s, k, t, scope = params(x)
+    if not (s in DAILY or s == "TAIFEX" and k in ("fut", "opt")):
+        return False
+    if (
+        last.get("reason") != "TRANSPORT_UNCERTAIN"
+        or last.get("cause") != "TimeoutError"
+        or not last.get("sent")
+        or last.get("bytes") != 0
+        or last.get("file")
+        or last.get("sha256")
+        or last.get("http") not in (None, 200)
+    ):
+        return False
+    if last.get("key") != logical(x) or not 0 < last.get("lifetime_attempt", 0) < 3:
+        return False
+    url, body = route(s, k, t, scope)
+    if last.get("url") != url or last.get("body_sha") != sha(body or b""):
+        return False
+    if body and (s != "TAIFEX" or not url.endswith(("/futDataDown", "/optDataDown"))):
+        return False
+    try:
+        d.get(last["reserved_id"])
+    except DriveError as e:
+        return e.code == 404
+    return False
+
+
 class Transport:
     def __init__(self, d, root, base, info, budget, auth, work):
         self.d, self.info, self.b, self.auth = d, info, budget, auth
@@ -286,6 +317,87 @@ class Transport:
     def old(self, n):
         return json.loads(readback(self.d, self.files[n]))
 
+    def restore(self, work):
+        """Rebuild counters from the append-only journal after interruption."""
+        if not self.files:
+            return
+        from concurrent.futures import ThreadPoolExecutor
+
+        allowed = {logical(x): x for x in work}
+        names = [
+            n
+            for n in self.files
+            if n.endswith(".intent") and n.partition("-")[0] in allowed
+        ]
+
+        def ledger(name):
+            intent = self.old(name)
+            if intent["update_id"] != self.info["update_id"]:
+                return
+            key = intent["key"]
+            x = allowed[key]
+            s, k, t, _ = params(x)
+            n = intent["lifetime_attempt"]
+            require(
+                key == logical(intent["unit"])
+                and name == f"{key}-{n}.intent"
+                and n <= 6
+                and self.parents.get((s, t[:7])) == intent["parent"],
+                "INTENT_DRIFT",
+            )
+            rec = name[:-7] + ".receipt"
+            if rec in self.files:
+                z = self.old(rec)
+                require(
+                    all(
+                        z[a] == intent[a]
+                        for a in (
+                            "update_id",
+                            "lifetime_attempt",
+                            "key",
+                            "reserved_id",
+                            "unit",
+                        )
+                    ),
+                    "JOURNAL_DRIFT",
+                )
+                return z
+            result = resume_capture(self.d, intent)
+            if result:
+                self.write(rec, result)
+                return result
+            return dict(intent, reason="UNKNOWN_RECONCILE_ONLY", bytes=0, sent=None)
+
+        with ThreadPoolExecutor(8) as pool:
+            rows = [v for v in pool.map(ledger, names) if v]
+        used = dict(attempted=len(rows), sent=0, bytes=0, fm=0, uncertain=0)
+        for v in rows:
+            s = v["unit"]["source"]
+            reason = v["reason"]
+            used["sent"] += int(v["sent"] is True)
+            used["bytes"] += v["bytes"]
+            used["fm"] += int(v["sent"] is not False and s in (FREE, BACK))
+            used["uncertain"] += int(
+                v["sent"] is None or reason == "TRANSPORT_UNCERTAIN"
+            )
+            if reason in ("IP_BANNED", "DEFERRED_QUOTA", "AUTH_INVALID"):
+                self.halt["FinMind" if s in (FREE, BACK) else s] = reason
+            elif reason in (
+                "ENTITLEMENT_INACTIVE",
+                "HTTP_401",
+                "HTTP_403",
+                "INVALID_MIXED_WARRANT",
+            ):
+                self.halt[s, v["unit"]["dataset"]] = reason
+        for key, value in used.items():
+            self.b[key] = max(self.b[key], value)
+        require(
+            self.b["attempted"] <= self.b["max_http_requests"]
+            and self.b["fm"] <= self.b["max_finmind_requests"]
+            and self.b["bytes"] <= self.b["max_download_bytes"],
+            "BUDGET_DRIFT",
+        )
+
     def issue(self, x):
         s, k, t, scope = params(x)
         key = logical(x)
@@ -324,6 +436,11 @@ class Transport:
                     return last
                 if n == 4:
                     if not can_recover(last, stamp()):
+                        return last
+                elif last["reason"] == "TRANSPORT_UNCERTAIN":
+                    if key not in self.info.get(
+                        "reconciled_keys", []
+                    ) or not retry_safe(self.d, last, x):
                         return last
                 elif last["reason"] not in (
                     "TRANSIENT",
@@ -440,6 +557,13 @@ class Transport:
                     stored_at=m["modifiedTime"],
                 )
             self.write(result, last)
+            if (
+                reason == "TRANSPORT_UNCERTAIN"
+                and key in self.info.get("reconciled_keys", [])
+                and n < 3
+            ):
+                time.sleep(2**n)
+                continue
             if (
                 reason not in ("TRANSIENT", "CONNECT_FAILED", "FALSE_SUCCESS")
                 or n % 3 == 0
