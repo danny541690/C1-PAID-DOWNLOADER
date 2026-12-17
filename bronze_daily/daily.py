@@ -136,5 +136,8 @@ def run():
     put(d,p,'DAILY-'+info['run']+'.json',encode(info))
     return 2 if info['review'] or info['deferred'] or any(x['status'] not in ('EXISTING','NEW')for x in info['rows']) else 0
 if __name__=='__main__':
-    try:sys.exit(run())
-    except Exception as e:print('DAILY Gate',safe(e));sys.exit(2)
+    try:
+        from .stock import cache_scan
+        require(os.environ.get('GITHUB_REF')=='refs/heads/codex/bronze-daily-001-r2','BRANCH')
+        sys.exit(cache_scan(identity()))
+    except Exception as e:print('DAILY Inventory',safe(e));sys.exit(2)

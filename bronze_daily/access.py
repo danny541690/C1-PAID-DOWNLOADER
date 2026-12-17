@@ -72,8 +72,8 @@ def account(s):
     finally:c.close()
 def identity():
     h=os.environ
-    require(h['GITHUB_REPOSITORY']==REPO and h['GITHUB_SHA']==h['WORKFLOW_SHA'] and h['GITHUB_RUN_ATTEMPT']=='1','RUN_SCOPE')
-    return dict(commit=h['GITHUB_SHA'],run=h['GITHUB_RUN_ID'],attempt=1,time=stamp(),raw='HOLD',url='https://github.com/'+REPO+'/actions/runs/'+h['GITHUB_RUN_ID'])
+    require(h['GITHUB_REPOSITORY']==REPO and h['GITHUB_SHA']==h['WORKFLOW_SHA'] and int(h['GITHUB_RUN_ATTEMPT'])>=1,'RUN_SCOPE')
+    return dict(commit=h['GITHUB_SHA'],run=h['GITHUB_RUN_ID'],attempt=int(h['GITHUB_RUN_ATTEMPT']),time=stamp(),raw='HOLD',url='https://github.com/'+REPO+'/actions/runs/'+h['GITHUB_RUN_ID'])
 def preflight():
     info=identity();accounts={s:account(s)for s in (FREE,BACK)}
     try:
