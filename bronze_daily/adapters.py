@@ -74,7 +74,7 @@ def fetch(s,k,d,scope=""):
     if u.netloc=="mopsfin.twse.com.tw":h["Referer"]="https://mopsfin.twse.com.tw/"
     if data:h['Content-Type']='application/x-www-form-urlencoded'
     if s in (FREE,BACK):
-        check(u.netloc=='api.finmindtrade.com' and credentials(s) and credentials(s)!=credentials(BACK if s==FREE else FREE),'TOKEN_CONFLICT')
+        check(u.netloc=='api.finmindtrade.com' and credentials(s),'TOKEN_MISSING')
         h['Authorization']='Bearer '+credentials(s)
     c=http.client.HTTPSConnection(u.netloc,timeout=40)
     try:

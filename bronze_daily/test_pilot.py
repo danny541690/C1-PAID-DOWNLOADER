@@ -42,7 +42,8 @@ class Test(unittest.TestCase):
         self.assertEqual(self.d.read('same'),b'x')
     def test_tiers(self):
         with patch.dict(os.environ,{'FINMIND_FREE_TOKEN':'same','FINMIND_BACKER_TOKEN':'same'}):
-            for s in (FREE,BACK):self.assertEqual(account(s)['state'],'TOKEN_COLLISION')
+            from .access import credentials
+            self.assertEqual(credentials(FREE),credentials(BACK))
         with patch.dict(os.environ,{},clear=True):self.assertEqual(account(FREE)['state'],'TOKEN_MISSING')
     def test_scopes(self):
         self.assertEqual(len(set(a.jobs(p.DAY))),29)

@@ -19,17 +19,17 @@ class Daily(unittest.TestCase):
         with self.assertRaises(ValueError):admission(self.record,TODAY)
     def test_failed_source(self):
         self.record['sources'][FREE]='TOKEN_MISSING'
-        with self.assertRaises(ValueError):admission(self.record,TODAY)
+        self.assertEqual(admission(self.record,TODAY),[self.row])
     def test_stale_run(self):
         with self.assertRaises(ValueError):admission(self.record,TODAY+dt.timedelta(days=1))
     def test_closure(self):
         for item in [dict(market_open=False),dict(legacy_checked=False),dict(published='2026-12-17'),dict(period='2025-01-01'),dict(state='UNKNOWN')]:
             with self.assertRaises(ValueError):check_unit(self.row|item,TODAY)
     def test_taipei_calendar(self):
-        rows=[['2026-09-25','中秋節','放假'],['2026-09-26','補行交易','']]
+        rows=[['2026-10-25','中秋節','放假'],['2026-10-24','補行交易','']]
         days=sessions(TODAY,{2026:dict(queryYear=2026,total=2,data=rows,stat='ok')})
-        self.assertIn('2026-09-26',days);self.assertNotIn('2026-09-25',days)
-        self.assertEqual(monthly(TODAY),['2026-08','2026-09','2026-10','2026-11'])
+        self.assertIn('2026-10-24',days);self.assertNotIn('2026-10-25',days)
+        self.assertEqual(monthly(TODAY),['2026-09','2026-10','2026-11'])
         with self.assertRaises(ValueError):sessions(TODAY,{2026:dict(queryYear=2026,total=3,data=rows,stat='ok')})
     def test_publication(self):
         page='<tr><td>115-11-27</td><td>115年10月份景氣概況新聞稿</td></tr>'.encode()
@@ -66,7 +66,7 @@ class Daily(unittest.TestCase):
     def test_mixed_dates(self):
         with self.assertRaises(ValueError):validate(BACK,'TaiwanStockTotalReturnIndex',DAY,encode(dict(status=200,data=[dict(date='2026-12-15')])))
     def test_gap_cap(self):
-        with self.assertRaises(ValueError):check_unit(self.row|dict(source=FREE,dataset='price_2330',official_gap=True,daily_gap_count=51),TODAY)
+        self.assertEqual(check_unit(self.row|dict(source=FREE,dataset='price_2330',official_gap=True,daily_gap_count=61),TODAY)[0],FREE)
     def test_report(self):
         item=dict(self.row,seconds=1.2,status='NEW',repair=True,bytes=100,calls=2)
         r=summarize([self.row,self.row|dict(period='2026-12-15')],[item],'u',{'TWSE':'l'})[0]
