@@ -134,7 +134,7 @@ def lanes(work):
     return Counter(x["source"] for x in work)
 
 
-def registration(d, env, n):
+def registration(d, env, n, *, tick=None, recover=False):
     cp, state, _, _, _, gh = locate(d)
     inv.pinned(encode(cp), "checkpoint")
     inv.pinned(encode(state), "state")
@@ -145,9 +145,9 @@ def registration(d, env, n):
         "PROJECT_CLOSED",
     )
     env["predecessor"] = predecessor(d, p)
-    snap = digest([env["commit"], env["run"], DOC, HISTORY, GATE])
+    snap = digest(["R3", env["commit"], DOC, HISTORY, GATE])
     j = Journal(d, p, snap, env, n)
-    j.start()
+    j.start(tick=tick, recover=recover)
     return cp, state, gh["id"], tasks, p, j
 
 
@@ -498,7 +498,12 @@ def complete(j, d, a, history, cp, gh, tasks, reason):
         outside=outside,
         daily_changed=r != prior["head"],
     )
-    files = []
+    from .qa007_fix import repair, verified_attempts
+    # A clean file-level correction can never authorize a business key or RAW.
+    stable=(reason=="SCAN_ENDED" and len(found)==len(work) and not changed and
+            not new and not outside and seed["sign"]==after and not drift["daily_changed"])
+    fix=repair(j, d, w, days, archive, found, stable, counts=verified_attempts(j) if stable else {})
+    files = list(fix.pop("receipts"))
     stats = {}
 
     def put(n, v):
@@ -546,10 +551,11 @@ def complete(j, d, a, history, cp, gh, tasks, reason):
     put(
         "B09.json.gz",
         dict(
-            market_requests=0,
-            retries=0,
+            market_requests=fix["calls"],
+            retries=fix["retries"],
             paid=0,
-            rule="NO_AUTHENTICATED_BUSINESS_GAP",
+            rule="FILE_CORRECTION_ONLY",
+            repair_evidence=fix,
             issues=issues,
         ),
     )
@@ -564,6 +570,8 @@ def complete(j, d, a, history, cp, gh, tasks, reason):
             snapshot=drift,
         ),
     )
+    repairs["r3"]=fix
+    put("CORRECTION_INDEX.json.gz",fix["overlay"])
     put("REPAIRS.json.gz", repairs)
     put("ACCEPTED_KEYS.json.gz", [k for p in parts for k in p["admit"]])
     put("PARTITIONS.json.gz", parts)
@@ -604,6 +612,8 @@ def complete(j, d, a, history, cp, gh, tasks, reason):
         raw_authorized=False,
         research="UNPROVEN",
         repairs=repairs["actions"],
+        file_links_corrected=len(fix["overlay"]),
+        market_requests=fix["calls"],
         replacements_accepted=0,
         partitions=len(parts),
         change_counts=[len(changed), len(new)],
@@ -619,11 +629,11 @@ def complete(j, d, a, history, cp, gh, tasks, reason):
         ),
     )
     put("SUMMARY.json", status)
-    text = f"""# FD-BRONZE-QA-007 R2 終態
+    text = f"""# FD-BRONZE-QA-007 R3 終態
 全庫 {status['data']} / {status['global_decision']}。RAW 不放行。
 應有 {status['E']}，正確 {status['V']}，錯誤 {status['I']}，衝突 {status['C']}，未驗 {status['U']}，缺件 {status['M']}。完整率、已到正確率、驗證正確覆蓋率依序為 {status['coverage']}、{status['observed_accuracy']}、{status['verified_rate']}。None 表示母體或必要證據未齊。整期連續完整日未證。
 日程探查 {len(calendar)} 個，未識別到對應觀察 {len(missing)} 個，不能直接推論缺件。新檔案複核項 {len(extra)} 件，日更另帳 {len(prior['units'])} 單元。
-本次 {reason}，登錄 {len(work)}，處理 {len(found)}，實體雜湊相符 {status['hash_verified_files']}。未派 {len(work)-len(found)}。23 個待核對日中，重新比對且與舊統計一致 {comparison['replayed']} 日，詳 FIELD_REPLAY，未核准替換。舊工單 149351 張全留，隔離 148 份未採認。錯期排除 {repairs['actions']['EXCLUDE_WRONG_PERIOD']} 筆，採認替代 0 筆。
+本次 {reason}，登錄 {len(work)}，處理 {len(found)}，實體雜湊相符 {status['hash_verified_files']}。修正檔案索引 {len(fix['overlay'])} 筆，市場補抓 {fix['calls']} 次，業務採用仍為 0。未派 {len(work)-len(found)}。23 個待核對日中，重新比對且與舊統計一致 {comparison['replayed']} 日，詳 FIELD_REPLAY，未核准替換。舊工單 149351 張全留，隔離 148 份未採認。錯期排除 {repairs['actions']['EXCLUDE_WRONG_PERIOD']} 筆，採認替代 0 筆。
 {j.env['url']} · {j.env['commit']}
 以 CHECKPOINT 及 B00 的不可變批次讀回為準。分區、年度、來源、未決、修復與覆核分見 PARTITIONS、YEARS、MASTER、ISSUES、REPAIRS、B10。新快照另核變更，不直接重送。
 """
@@ -670,9 +680,15 @@ def complete(j, d, a, history, cp, gh, tasks, reason):
         seed["sign"] == after
         and not drift["daily_changed"]
         and reason == "SCAN_ENDED"
+        and not outside
         and len(found) == len(work)
     ):
-        j.publish(receipt)
+        # Never promote an evidence-only run to the admission pointer.
+        if status["global_decision"] in ("VERIFIED_SCOPE","PASS_WITH_EXCEPTIONS"):
+            j.publish(receipt)
+        else:
+            j.put("CANDIDATE_ONLY.json",encode(dict(receipt=receipt,checkpoint=j.last,
+                  reason="UNPROVEN_BUSINESS_KEYS",raw_authorized=False)))
     else:
         j.put(
             "CANDIDATE_ONLY.json",
@@ -688,8 +704,9 @@ def complete(j, d, a, history, cp, gh, tasks, reason):
     return False
 
 
-def execute(d, env, n):
-    cp, state, gh, tasks, project, j = registration(d, env, n)
+def execute(d, env, n, *, tick=None, recover=False):
+    need(tick and 1<=n<=POLICY["max_jobs"],"PULSE_REQUIRED")
+    cp, state, gh, tasks, project, j = registration(d, env, n,tick=tick,recover=recover)
     try:
         usage = d.about()
         if usage.get("limit"):

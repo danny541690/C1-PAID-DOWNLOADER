@@ -32,7 +32,7 @@ BRANCH = "codex/bronze-qa-007"
 MODE = "qa007-r2"
 WF = ".github/workflows/jarvis099-bronze-migration.yml"
 POLICY = dict(
-    release="QA007-R2",
+    release="QA007-R3",
     max_jobs=8,
     minutes=292,
     workers=4,
@@ -41,7 +41,8 @@ POLICY = dict(
     new_attempts=3,
     r4_downloads=5,
     r4_repairs=5,
-    max_remote=0,
+    max_remote=12,  # One bounded final repair pass for the frozen campaign.
+    heartbeat_minutes=15,
     paid=0,
     raw_authorized=False,
     since="1984-01-01",
@@ -254,7 +255,8 @@ class Journal:
         self.cache[n] = m
         return r
 
-    def start(self):
+    def start(self, *, tick=None, recover=False):
+        self.tick = tick or self.env["run"]
         n = "B00-ROOT.json"
         if n not in self.cache:
             need(self.job == 1, "NO_LEASE")
@@ -306,11 +308,27 @@ class Journal:
             self.links.append(cp)
             self.slot = cp["slot"]
         if self.links:
-            need(
-                self.links[-1]["job"] + 1 == self.job == self.links[-1].get("next_job")
-                and self.links[-1]["state"] == "CONTINUE",
-                "STALE_OWNER",
-            )
+            tail=self.links[-1]
+            need(tail["job"]+1==self.job, "STALE_OWNER")
+            if tick is not None:
+                linked={"B00-ROOT.json"} | {f["name"] for c in self.links for f in c["artifacts"]}
+                linked.update(c["previous"]["name"] for c in self.links)
+                linked.add(self.last["name"])
+                need(set(self.cache)==linked, "UNLINKED_WRITE")
+                # A missing listing alone cannot prove a reserved slot is safe.
+                try:
+                    self.d.get(self.slot)
+                except DriveError as exc:
+                    need(exc.code==404, "SLOT_UNCERTAIN")
+                else:
+                    raise Stop("SLOT_OCCUPIED")
+            if recover:
+                need(tick and tail["state"] in ("BATCH","PRIORITY","FROZEN")
+                     and time.time()>tail["lease_until"]+900 and tail["tick"]!=tick,
+                     "LEASE_NOT_EXPIRED")
+                self.recovering=True
+            else:
+                need(tail["state"]=="CONTINUE" and tail.get("next_job")==self.job,"STALE_OWNER")
         else:
             need(self.job == 1, "OWNER_NOT_INITIAL")
         self.advance("LEASE", [], self.links[-1]["processed"] if self.links else 0)
@@ -324,7 +342,7 @@ class Journal:
             and (
                 not self.links
                 or state == "LEASE"
-                and self.links[-1]["state"] == "CONTINUE"
+                and (self.links[-1]["state"] == "CONTINUE" or getattr(self,"recovering",False))
                 and self.links[-1]["job"] + 1 == self.job
                 or self.links[-1]["owner"] == self.owner
                 and self.links[-1]["state"] not in ("CONTINUE", "TERMINAL", "BLOCKED")
@@ -342,6 +360,8 @@ class Journal:
             job=self.job,
             owner=self.owner,
             lease_until=self.until,
+            tick=self.tick,
+            recovered=state=="LEASE" and getattr(self,"recovering",False),
             state=state,
             artifacts=files,
             processed=done,

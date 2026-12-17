@@ -1,17 +1,18 @@
-# FD-BRONZE-QA-007 R2
-Use only python -m bronzeqa.qa007 run --resume-auto. Dedicated dispatch branch only.
-Check the pinned migration and QA inputs and use a new, private append-only evidence directory.
-One root, bounded sequential jobs, one fenced writer. Only verified checkpoint links count.
-Do not alter Daily, cron, migration, any original, main or any existing task state. No model API,
-paid fetch, downstream transformation or publication. Private identifiers never enter code or logs.
-For new external requests reserve before send, three attempts total. Preserve both R4 five-attempt
-budgets separately. Never replay an uncertain write. Without an authenticated population and B10
-controls return HOLD, including exactly 99 percent. Only verified keys in a qualifying partition
-may be admitted for review. RAW is always disabled.
-
-Recovery from the failed first run is a separate version. Verify the exact original
-lease, predecessor, terminal failure and unused reservation before taking new work.
-Never treat the unlinked precheck or a blocked marker as a committed batch. A higher
-Drive version is eligible for revalidation only with the same content revision,
-modification time, private identity and full byte readback. Reject content changes,
-another writer, a nonempty next slot, or inability to establish this chain.
+# FD-BRONZE-QA-007 R3
+For this revision use python -B -m bronzeqa.qa007_pulse --tick from the explicitly
+approved shared Hub only. The R2 branch launcher must not start an R3 run.
+Keep the original R2 pins and the 50029158054 predecessor check. No changes to
+Daily, MIG or originals. The optional single shared 15 minute default-branch
+Hub requires separate installation and a pinned 40-character approved SHA.
+No additional per-source schedule, model API, payment, RAW or publication.
+A manual start establishes one root. Scheduled ticks only follow verified progress.
+Stop on unknown external writes, open intents, stale revisions, unexpected leases,
+budget exhaustion or unproven authority. Never reset an attempt by changing run ID.
+S1 scope and prior receipts. S2 freeze live inventory and rules. S3 execute reads
+and stage candidates. S4 B10 independently rechecks. S5 one fenced writer saves
+the receipts. S6 preserve issues, rollback evidence and knowledge in private QA007.
+B09 can build a reversible TPEx date index. Verified historical GET budgets allow
+only the narrowly scoped 2024 official TPEx correction path. At most 3 including
+first, 12 GETs per campaign. R4 maintains its separate 5+5 budgets. A date index
+correction cannot certify a business record. Unknown population always stays HOLD.
+Keep 100 * V > 99 * E and preserve warnings even in a qualified partition.
