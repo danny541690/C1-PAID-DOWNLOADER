@@ -21,6 +21,63 @@ import argparse, resource, subprocess, shutil, threading, random, gc
 from journal import locate
 from .qa007_balance import backlog, carry_daily, rollup, date_evidence
 
+PREVIOUS_SHA = "da34e7486973132e43c4d595d293ee803989c26e"
+PREVIOUS_RUN = "50029158054"
+PREVIOUS_FILES = {
+    "BLOCKED-1.json": "b0fdeb92161e9baec2fcc495215d252b654c1c79f2dca3c6f9c3a6e1ba33c3bc",
+    "S1.json.gz": "6ea8a629aabb65487514a883be6bc4cf582c8d4259423288a9525efb04765aa2",
+    "CHECKPOINT-000001.json": "f5819673d423945002a2692c46b5873eabb84840f3b47d7fc7507e9b524fbeb3",
+    "B00-ROOT.json": "c42d2c2848d1a95432d34230f0422766e6a5d24e276794c1fffa347c4aa370bb",
+}
+
+
+def predecessor(d, project):
+    # Do not modify the old lease, its next reserved ID or any candidate.
+    old = digest([PREVIOUS_SHA, PREVIOUS_RUN, DOC, HISTORY, GATE])
+    f = descend(d, project, old + "-" + PREVIOUS_RUN)
+    names = d.children(f)
+    need(
+        len(names) == len(PREVIOUS_FILES)
+        and {x["name"] for x in names} == set(PREVIOUS_FILES),
+        "PRIOR_RUN_CHANGED",
+    )
+    by = {x["name"]: x for x in names}
+    inputs = {n: child(d, f, n, h) for n, h in PREVIOUS_FILES.items()}
+    root = json.loads(inputs["B00-ROOT.json"])
+    stop = json.loads(inputs["BLOCKED-1.json"])
+    cp = json.loads(inputs["CHECKPOINT-000001.json"])
+    need(
+        root["slot"] == by["CHECKPOINT-000001.json"]["id"] == stop["previous"]["id"]
+        and cp["previous"]["id"] == by["B00-ROOT.json"]["id"]
+        and root["snapshot"] == cp["snapshot"] == old,
+        "PRIOR_LINK",
+    )
+    need(
+        cp["state"] == "LEASE"
+        and stop["reason"] == "STALE_HEAD"
+        and cp["processed"] == stop["processed"] == 0
+        and root["env"]["run"] == PREVIOUS_RUN
+        and stop["run"] == PREVIOUS_RUN
+        and stop["commit"] == PREVIOUS_SHA
+        and stop["raw_authorized"] is False,
+        "PRIOR_PROGRESS",
+    )
+    need(unpack(inputs["S1.json.gz"])["previous_tickets"] == 149351, "PRIOR_QUEUE")
+    try:
+        d.get(cp["slot"])
+    except DriveError as e:
+        need(e.code == 404, "PRIOR_SLOT_UNCERTAIN")
+    else:
+        raise Stop("PRIOR_SLOT_OCCUPIED")
+    return dict(
+        run=PREVIOUS_RUN,
+        commit=PREVIOUS_SHA,
+        snapshot=old,
+        committed=0,
+        files=PREVIOUS_FILES,
+        slot_reuse=False,
+    )
+
 
 def admission(env):
     commit = env["GITHUB_SHA"]
@@ -40,11 +97,12 @@ def admission(env):
 
     need(
         git("rev-parse", "HEAD") == commit
-        and git("show", "-s", "--format=%P", "HEAD") == BASE,
+        and git("show", "-s", "--format=%P", "HEAD") == PREVIOUS_SHA
+        and git("show", "-s", "--format=%P", "HEAD^") == BASE,
         "VERSION_GUARD",
     )
     need(not git("status", "--porcelain", "--untracked-files=no"), "TREE_DRIFT")
-    delta = git("diff", "--no-renames", "--name-status", "HEAD^", "HEAD").splitlines()
+    delta = git("diff", "--no-renames", "--name-status", BASE, "HEAD").splitlines()
     for change in delta:
         op, name = change.split("\t")
         need(
@@ -86,6 +144,7 @@ def registration(d, env, n):
         sha(p.encode()) == SCOPE and not d.children(p, "QA007_CURRENT.json"),
         "PROJECT_CLOSED",
     )
+    env["predecessor"] = predecessor(d, p)
     snap = digest([env["commit"], env["run"], DOC, HISTORY, GATE])
     j = Journal(d, p, snap, env, n)
     j.start()
@@ -693,6 +752,10 @@ def execute(d, env, n):
                     at=utc(),
                     reason=reason,
                     previous=j.last,
+                    snapshot=j.snapshot,
+                    pending_slot=j.slot,
+                    pending_name=j.next_name(),
+                    revalidations=j.changes,
                     processed=done,
                     raw_authorized=False,
                     status="BLOCKED",
@@ -713,7 +776,12 @@ def safe(e):
     if isinstance(e, Stop) and re.fullmatch("[A-Z0-9_]{1,50}", str(e)):
         return str(e)
     if isinstance(e, DriveError):
-        return "DRIVE_" + str(e.code) + "_" + e.reason
+        return (
+            "DRIVE_"
+            + str(e.code)
+            + "_"
+            + (e.reason if re.fullmatch("[a-zA-Z_]{1,40}", e.reason) else "UNKNOWN")
+        )
     return type(e).__name__
 
 

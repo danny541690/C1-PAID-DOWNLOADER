@@ -9,7 +9,19 @@ from .storage import one, descend, utc
 sys.path.insert(
     0, str(Path(__file__).resolve().parents[1] / "scripts/jarvis099_bronze_migration")
 )
-from drive import Drive, DriveError, UPLOAD, FIELDS
+from drive import Drive as BaseDrive, DriveError, UPLOAD, FIELDS, FILES
+from urllib.parse import quote
+
+
+class Drive(BaseDrive):
+    def get(self, file_id):
+        return self._send(
+            "GET",
+            FILES + "/" + quote(file_id, safe=""),
+            {"fields": FIELDS + ",headRevisionId"},
+        )
+
+
 from uuid import uuid4
 
 BASE = "776746eaf090e4604152c684f52f6e5f14961d10"
@@ -66,6 +78,8 @@ def stable(m):
         k: m.get(k)
         for k in (
             "id",
+            "modifiedTime",
+            "headRevisionId",
             "parents",
             "name",
             "version",
@@ -106,10 +120,39 @@ def ref(m):
         id=m["id"],
         parent=m["parents"][0],
         version=m["version"],
+        revision=m.get("headRevisionId"),
+        modified=m.get("modifiedTime"),
         name=m["name"],
         size=int(m["size"]),
         sha256=m["sha256Checksum"],
     )
+
+
+def reconcile(d, parent, original, changes, *, payload=False):
+    """File.version can advance independently of headRevisionId. Never waive a revision fence."""
+    m = d.get(original["id"])
+    need(
+        private(m) and m["parents"] == [parent] and original["parent"] == parent,
+        "LINK_PRIVACY",
+    )
+    current = ref(m)
+    identity = ("id", "parent", "name", "size", "sha256", "modified", "revision")
+    need(
+        all(current[f] == original[f] for f in identity),
+        "HEAD_CONTENT_OR_METADATA_CHANGED",
+    )
+    moved = current["version"] != original["version"]
+    if moved:
+        need(
+            int(current["version"]) > int(original["version"])
+            and current["revision"]
+            and current["modified"],
+            "HEAD_VERSION_UNPROVEN",
+        )
+    data = read(d, parent, m, original["sha256"]) if moved or payload else None
+    if moved:
+        changes.append(dict(before=original, after=current, proof=sha(data), at=utc()))
+    return m, data
 
 
 def fixed(d, fid, p, n, b):
@@ -172,6 +215,7 @@ class Journal:
         self.owner = env["run"] + "-" + str(job) + "-" + env["commit"]
         self.until = time.time() + POLICY["minutes"] * 60 + 600
         self.ids = []
+        self.changes = []
 
     def alloc(self):
         if not self.ids:
@@ -179,7 +223,23 @@ class Journal:
         return self.ids.pop()
 
     def load(self, n, expected=None):
-        return read(self.d, self.folder, self.cache[n], expected)
+        m = self.cache[n]
+        if "headRevisionId" not in m:
+            cur = self.d.get(m["id"])
+            need(
+                private(cur)
+                and cur["name"] == n
+                and cur["parents"] == [self.folder]
+                and cur["sha256Checksum"] == m["sha256Checksum"]
+                and cur.get("modifiedTime") == m.get("modifiedTime")
+                and int(cur["version"]) >= int(m["version"]),
+                "LIST_DRIFT",
+            )
+            m = cur
+        cur, raw = reconcile(self.d, self.folder, ref(m), self.changes, payload=True)
+        need(not expected or sha(raw) == expected, "LINK_DIGEST")
+        self.cache[n] = cur
+        return raw
 
     def put(self, n, b, fid=None):
         if n in self.cache:
@@ -190,8 +250,7 @@ class Journal:
             )
             return r
         r = fixed(self.d, fid or self.alloc(), self.folder, n, b)
-        m = self.d.get(r["id"])
-        need(ref(m) == r, "AFTER_WRITE_DRIFT")
+        m, _ = reconcile(self.d, self.folder, r, self.changes)
         self.cache[n] = m
         return r
 
@@ -230,13 +289,18 @@ class Journal:
             )
             cp = json.loads(self.load(key))
             need(
-                cp["previous"] == self.last
+                cp["previous"]["id"] == self.last["id"]
+                and cp["previous"]["name"] == self.last["name"]
                 and cp["snapshot"] == self.snapshot
                 and cp["raw_authorized"] is False,
                 "BAD_LINK",
             )
+            reconcile(self.d, self.folder, cp["previous"], self.changes)
             for f in cp["artifacts"]:
-                need(ref(self.cache[f["name"]]) == f, "CHANGED_EVIDENCE")
+                listed = self.cache[f["name"]]
+                need(listed["id"] == f["id"], "CHANGED_EVIDENCE")
+                current, _ = reconcile(self.d, self.folder, f, self.changes)
+                self.cache[f["name"]] = current
             self.seq += 1
             self.last = ref(self.cache[key])
             self.links.append(cp)
@@ -267,12 +331,11 @@ class Journal:
             ),
             "STALE_LEASE",
         )
-        need(
-            ref(self.d.get(self.last["id"])) == self.last
-            and not self.d.children(self.folder, self.next_name()),
-            "STALE_HEAD",
-        )
+        reconcile(self.d, self.folder, self.last, self.changes)
+        need(not self.d.children(self.folder, self.next_name()), "NEXT_SLOT_OCCUPIED")
+        need(time.time() < self.until, "LEASE_EXPIRED")
         cp = dict(
+            metadata_revalidations=list(self.changes),
             previous=self.last,
             slot=self.alloc(),
             snapshot=self.snapshot,
@@ -287,6 +350,7 @@ class Journal:
             **details,
         )
         self.last = self.put(self.next_name(), encode(cp), self.slot)
+        self.changes.clear()
         self.slot = cp["slot"]
         self.seq += 1
         self.links.append(cp)
@@ -299,17 +363,15 @@ class Journal:
             and time.time() < self.until,
             "INVALID_WRITER",
         )
-        need(
-            ref(self.d.get(self.last["id"])) == self.last
-            and ref(self.d.get(receipt["id"])) == receipt,
-            "HEAD_CHANGED",
-        )
+        reconcile(self.d, self.folder, self.last, self.changes, payload=True)
+        reconcile(self.d, self.folder, receipt, self.changes, payload=True)
         need(not self.d.children(self.project, "QA007_CURRENT.json"), "OTHER_COMMIT")
         pointer = encode(
             dict(
                 self.env,
                 snapshot=self.snapshot,
                 checkpoint=self.last,
+                metadata_revalidations=self.changes,
                 receipt=receipt,
                 raw_authorized=False,
             )

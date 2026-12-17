@@ -35,6 +35,8 @@ class Memory:
             shared=False,
             trashed=False,
             version="1",
+            headRevisionId="content1",
+            modifiedTime="2026-01-01",
             size=len(body or b""),
             sha256Checksum=store.sha(body or b""),
             mimeType=store.FOLDER if body is None else "application/octet-stream",
@@ -120,6 +122,7 @@ class JournalCase(TestCase):
         r = self.j.put("X", b"xx")
         self.j.advance("CONTINUE", [r], 1, next_job=2)
         self.d.entries[r["id"]]["version"] = "2"
+        self.d.entries[r["id"]]["headRevisionId"] = "different"
         self.assertRaises(store.Stop, self.job, 2)
 
     def test_terminal(self):
@@ -298,3 +301,42 @@ class JournalCase(TestCase):
         )
         self.assertEqual(q["actions"]["EXCLUDE_WRONG_PERIOD"], 1)
         self.assertFalse(q["corrections"][0]["verified_replacement"])
+
+    def test_metadata_advance_after_lease(self):
+        r = self.j.last
+        self.d.entries[r["id"]]["version"] = "2"
+        self.j.advance("CONTINUE", [], 0, next_job=2)
+        self.assertEqual(
+            self.j.links[-1]["metadata_revalidations"][0]["proof"], r["sha256"]
+        )
+        j2 = self.job(2)
+        self.assertEqual(j2.links[-1]["state"], "LEASE")
+
+    def test_receipt_bytes_tamper_even_with_same_reported_sha(self):
+        r = self.j.last
+        self.d.entries[r["id"]]["version"] = "2"
+        self.d.contents[r["id"]] = b"other"
+        self.assertRaisesRegex(store.Stop, "READBACK", self.j.advance, "BATCH", [], 1)
+
+    def test_metadata_time_drift(self):
+        self.d.entries[self.j.last["id"]]["modifiedTime"] = "changed"
+        self.assertRaisesRegex(
+            store.Stop,
+            "HEAD_CONTENT_OR_METADATA_CHANGED",
+            self.j.advance,
+            "BATCH",
+            [],
+            1,
+        )
+
+    def test_duplicate_next(self):
+        self.d.mkdir(self.j.folder, self.j.next_name(), b"fake")
+        self.assertRaisesRegex(
+            store.Stop, "NEXT_SLOT_OCCUPIED", self.j.advance, "BATCH", [], 1
+        )
+
+    def test_revision_missing(self):
+        m = self.d.entries[self.j.last["id"]]
+        m["version"] = "2"
+        m["headRevisionId"] = None
+        self.assertRaises(store.Stop, self.j.advance, "BATCH", [], 1)

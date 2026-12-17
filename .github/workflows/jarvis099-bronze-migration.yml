@@ -36,7 +36,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
       - name: Verify the branch, parent, change scope and isolated tests
         env:
           GH_TOKEN: ${{ github.token }}
@@ -44,8 +44,10 @@ jobs:
           set -euo pipefail
           test "$WORKFLOW_SHA" = "$GITHUB_SHA"
           test "$IMPLEMENTATION_SHA" = "$GITHUB_SHA"
-          test "$(git show -s --format=%P HEAD)" = 776746eaf090e4604152c684f52f6e5f14961d10
+          test "$(git show -s --format=%P HEAD)" = da34e7486973132e43c4d595d293ee803989c26e
+          test "$(git show -s --format=%P HEAD^)" = 776746eaf090e4604152c684f52f6e5f14961d10
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/codex/bronze-qa-007" --jq .object.sha)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/50029158054" --jq '[.head_sha,.run_attempt,.status,.conclusion] | @tsv')" = "$(printf '%s\t1\tcompleted\tfailure' 'da34e7486973132e43c4d595d293ee803989c26e')"
           unset GH_TOKEN
           python3 -B -c 'import os; from bronzeqa.qa007 import admission; admission(os.environ)'
           (cd scripts/jarvis099_bronze_migration && python3 -B -m unittest discover -p 'test_*.py')
