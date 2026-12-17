@@ -1,0 +1,66 @@
+name: JARVIS shared Hub
+run-name: JARVIS Hub | QA007 R3
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  QA_REVISION: '338595e3600c539a61c7eee8ea83b66f6ccf9307'
+  QA_ENABLED_SHA: ${{ vars.JARVIS_QA007_REVISION }}
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  pulse:
+    if: github.repository == 'danny541690/C1-PAID-DOWNLOADER' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && vars.JARVIS_QA007_REVISION == '338595e3600c539a61c7eee8ea83b66f6ccf9307'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      idle: ${{ steps.check.outputs.idle }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/codex/bronze-qa-007" --jq .object.sha)" = "$QA_REVISION"
+          active=0
+          for s in in_progress queued waiting pending requested; do
+            ids=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/jarvis-hub.yml/runs?status=$s&per_page=100" --jq '.workflow_runs[].id')
+            for i in $ids; do if [ "$i" != "$GITHUB_RUN_ID" ]; then active=1; fi; done
+          done
+          if [ "$active" = 0 ]; then echo 'idle=yes' >> "$GITHUB_OUTPUT"; else echo 'Hub busy, no second worker'; fi
+  worker:
+    needs: pulse
+    if: needs.pulse.outputs.idle == 'yes'
+    concurrency:
+      group: fd-bronze-qa-007
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.QA_REVISION }}
+          persist-credentials: false
+          fetch-depth: 4
+      - name: Verify revision and tests before private access
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/codex/bronze-qa-007" --jq .object.sha)" = "$QA_REVISION"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/50029158054" --jq '[.head_sha,.run_attempt,.status,.conclusion] | @tsv')" = "$(printf '%s\t1\tcompleted\tfailure' 'da34e7486973132e43c4d595d293ee803989c26e')"
+          unset GH_TOKEN
+          python3 -B -m bronzeqa.qa007_pulse --verify
+          (cd scripts/jarvis099_bronze_migration && python3 -B -m unittest discover -p 'test_*.py')
+          python3 -B -m unittest discover -s bronzeqa_tests -p 'test_*.py'
+      - name: Resume eligible work only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          QA_REQUESTS_SHA: ${{ vars.JARVIS_QA007_REQUESTS_SHA }}
+        run: python3 -B -m bronzeqa.qa007_pulse --tick
