@@ -101,6 +101,8 @@ def apply_mask(x, mask):
 def evaluate(before, mask, results):
     original = []
     final = []
+    aliases = before.get("owners", {})
+    results = {aliases.get(k, k): v for k, v in results.items()}
     for row in before["scope"]:
         x = apply_mask(row, mask)
         original.append(x)
@@ -122,6 +124,8 @@ def evaluate(before, mask, results):
                     sha256=r["sha256"],
                     rows=r["proof"]["rows"],
                 )
+                if r.get("unit", {}).get("scope") in ("EW", "EW_EX_FIXED"):
+                    y.update(status="UNKNOWN", reason="PARTITION_ONLY_PENDING_IDENTITY")
             elif reason.startswith("INVALID_") or reason == "FALSE_SUCCESS":
                 y.update(status="INVALID", reason=reason)
             elif reason in ("DEFERRED_QUOTA", "BUDGET", "IP_BANNED"):

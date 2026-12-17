@@ -4,7 +4,8 @@ from .access import one, private, readback, put, stamp, sha, require, encode, Dr
 from .pilot import folder
 from .stock import pack, unpack
 from drive import FIELDS, UPLOAD
-import json, uuid, threading, time
+import json, uuid, threading, time, os, http.client
+from .access import REPO
 
 
 def fixed(d, par, name, body, fid, mime="application/json", props=None):
@@ -98,9 +99,42 @@ class Lease:
         if old:
             require(old["commit"] == info["commit"], "ACTIVE_VERSION_DRIFT")
         name = "lease-" + str(head["revision"]) + ".json"
-        fixed(d, self.base, name, encode(self.owner), head["next"])
+        # Use a preallocated id for each generation, even if its claimant died
+        # between the immutable claim and the rotation of CURRENT.
+        self.owner.update(
+            predecessor=m["sha256Checksum"],
+            revision=head["revision"],
+            successor=d.generate_ids(1)[0],
+        )
+        slot = head["next"]
+        for level in range(8):
+            existing = d.children(self.base, name)
+            if not existing:
+                fixed(d, self.base, name, encode(self.owner), slot)
+                break
+            item = one(d, self.base, name)
+            prior = json.loads(readback(d, item))
+            require(
+                item["id"] == slot
+                and prior.get("predecessor") == m["sha256Checksum"]
+                and prior.get("revision") == head["revision"]
+                and prior.get("successor")
+                and finished_owner(prior, self.owner),
+                "OWNER_NOT_FENCED",
+            )
+            slot = prior["successor"]
+            self.owner["replaces"] = sha(encode(prior))
+            name = (
+                "lease-"
+                + str(head["revision"])
+                + "-recover-"
+                + str(level + 1)
+                + ".json"
+            )
+        else:
+            raise ValueError("CLAIM_LIMIT")
         self.digest = m["sha256Checksum"]
-        self.next = d.generate_ids(1)[0]
+        self.next = self.owner["successor"]
         self.rotate(dict(head, writer=self.owner, next=self.next))
 
     def check(self):
@@ -138,3 +172,36 @@ class Lease:
                 next=self.next,
             )
         )
+
+
+def finished_owner(previous, owner):
+    # Jobs are serialized in one non-cancelling group. Never infer death from elapsed time.
+    if previous["run"] == owner["run"] and previous["attempt"] == owner["attempt"]:
+        return previous["job"] < owner["job"]
+    token = os.getenv("GH_AUDIT_TOKEN")
+    ident = str(previous["run"])
+    if not token or not ident.isdigit() or not str(previous["attempt"]).isdigit():
+        return False
+    c = http.client.HTTPSConnection("api.github.com", timeout=15)
+    try:
+        c.request(
+            "GET",
+            f"/repos/{REPO}/actions/runs/{ident}/attempts/{previous['attempt']}",
+            headers={
+                "User-Agent": "bronze-daily-audit",
+                "Authorization": "Bearer " + token,
+            },
+        )
+        response = c.getresponse()
+        if response.status != 200:
+            return False
+        row = json.loads(response.read(1000000))
+        return (
+            row["status"] == "completed"
+            and str(row["id"]) == ident
+            and row["run_attempt"] == previous["attempt"]
+            and row["repository"]["full_name"] == REPO
+            and row["path"] == ".github/workflows/bronze-daily.yml"
+        )
+    finally:
+        c.close()

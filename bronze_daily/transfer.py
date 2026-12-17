@@ -20,6 +20,7 @@ from .state import fixed, unique
 from .pilot import folder
 from .adapters import route, validate, HOSTS, DAILY, decode
 from .plan import CONFIG
+from .policy import DOWNLOADS, MAX_LEDGER, GENERATIONS
 from .quality import number
 from .content import native
 
@@ -130,6 +131,12 @@ def request(row, maxbytes):
             if src["sent"] is not False
             else "CONNECT_FAILED",
             cause=safe(e),
+            detail=(
+                str(e)[:180]
+                if isinstance(e, (TimeoutError, ConnectionResetError))
+                and s not in (FREE, BACK)
+                else safe(e)
+            ),
         ), b""
     finally:
         c.close()
@@ -152,8 +159,8 @@ def budget(todo, auth, space):
         or [0]
     )
     official = sum(x["source"] not in (BACK, FREE) for x in todo)
-    fm = min(3 * (len(todo) - official), fm)
-    limit = 3 * official + fm
+    fm = min(DOWNLOADS * (len(todo) - official), fm)
+    limit = DOWNLOADS * official + fm
     return dict(
         max_http_requests=limit,
         max_finmind_requests=fm,
@@ -161,7 +168,7 @@ def budget(todo, auth, space):
         pool="conservative_shared",
         per_service_seconds=CONFIG["per_provider_seconds"],
         parallel=CONFIG["source_threads"],
-        max_attempts=3,
+        max_attempts=DOWNLOADS,
         attempted=0,
         sent=0,
         bytes=0,
@@ -194,16 +201,43 @@ def admissible(raw, x):
     b = raw
     v = validate(s, k, t, b, scope)
     require(v["period"] == t, "PAYLOAD_PERIOD")
-    return native(s, k, t, b, v)
+    census = x.get("native_key_evidence")
+    known = None
+    if census and census.get("verified") is True:
+        require(
+            census.get("scope") == params(x)
+            and census.get("published_at")
+            and census.get("source_hash")
+            and census["source_hash"] != sha(b)
+            and census["keys_sha"] == sha(encode(census["keys"]))
+            and census["keys"],
+            "UNIVERSE_EVIDENCE",
+        )
+        known = [tuple(k) if isinstance(k, list) else k for k in census["keys"]]
+        require(len(known) == len(set(known)), "DUPLICATE_CENSUS")
+    return native(s, k, t, b, v, known=known)
 
 
-def can_recover(last, now):
-    return (
-        last.get("reason")
-        in ("DEFERRED_QUOTA", "TRANSIENT", "CONNECT_FAILED", "IP_BANNED")
-        and bool(last.get("next_retry_at"))
-        and last["next_retry_at"] <= now
-        and last.get("generation", 1) < 2
+def can_recover(last, now, evidence=None):
+    if not evidence or last.get("generation", 1) >= GENERATIONS:
+        return False
+    reasons = {
+        "AUTH_INVALID": "AUTH_RESTORED",
+        "ENTITLEMENT_INACTIVE": "MODE_RESTORED",
+        "DEFERRED_QUOTA": "QUOTA_RESTORED",
+        "IP_BANNED": "SERVICE_RESTORED",
+        "TRANSIENT": "SERVICE_RESTORED",
+        "CONNECT_FAILED": "SERVICE_RESTORED",
+    }
+    return bool(
+        evidence.get("type") in reasons.values()
+        and reasons.get(last.get("reason")) == evidence["type"]
+        and evidence.get("key") == last.get("key")
+        and evidence.get("previous") == sha(encode(last))
+        and evidence.get("verified") is True
+        and evidence.get("proof_sha")
+        and last.get("fetched_at", "") < evidence.get("at", "") <= now
+        and (last.get("next_retry_at") or "") <= now
     )
 
 
@@ -256,7 +290,19 @@ def retry_safe(d, last, x):
         or last.get("http") not in (None, 200)
     ):
         return False
-    if last.get("key") != logical(x) or not 0 < last.get("lifetime_attempt", 0) < 3:
+    if (
+        last.get("key") != logical(x)
+        or not 0 < last.get("lifetime_attempt", 0) < MAX_LEDGER
+        or not 0
+        < last.get("incident_attempt", last.get("lifetime_attempt", 0))
+        < DOWNLOADS
+        or (
+            last.get("generation", 1) == 1
+            and last.get("incident_attempt", last["lifetime_attempt"])
+            != last["lifetime_attempt"]
+        )
+        or last["lifetime_attempt"] > DOWNLOADS * last.get("generation", 1)
+    ):
         return False
     url, body = route(s, k, t, scope)
     if last.get("url") != url or last.get("body_sha") != sha(body or b""):
@@ -341,7 +387,7 @@ class Transport:
             require(
                 key == logical(intent["unit"])
                 and name == f"{key}-{n}.intent"
-                and n <= 6
+                and n <= MAX_LEDGER
                 and self.parents.get((s, t[:7])) == intent["parent"],
                 "INTENT_DRIFT",
             )
@@ -410,12 +456,22 @@ class Transport:
         if not par:
             return pending("FOLDER_CONFLICT")
         last = {}
-        for n in range(1, 7):
+        generation = 1
+        inc_attempt = 1
+        recovery = None
+        for n in range(1, MAX_LEDGER + 1):
             stem = f"{key}-{n}"
             result = stem + ".receipt"
             name = stem + ".intent"
             if result in self.files:
+                require(name in self.files, "RECEIPT_WITHOUT_INTENT")
                 last = self.old(result)
+                require(
+                    last["key"] == key
+                    and last["lifetime_attempt"] == n
+                    and logical(last["unit"]) == key,
+                    "LEDGER_DRIFT",
+                )
                 if last["reason"] == "CAPTURED":
                     m = private(self.d.get(last["file"]))
                     require(
@@ -425,6 +481,13 @@ class Transport:
                     admissible(readback(self.d, m), x)
                     return dict(last, reused=True)
                 continue
+            require(
+                not any(
+                    t.startswith(key + "-") and int(t.split("-")[1].split(".")[0]) > n
+                    for t in self.files
+                ),
+                "LEDGER_HOLE",
+            )
             if name in self.files:
                 z = resume_capture(self.d, self.old(name))
                 if not z:
@@ -432,11 +495,28 @@ class Transport:
                 self.write(result, z)
                 return z
             if last:
-                if last.get("next_retry_at", "") > stamp():
+                generation = last.get("generation", 1)
+                prev = last.get("incident_attempt", last["lifetime_attempt"])
+                inc_attempt = prev + 1
+                recovery = last.get("recovery_evidence")
+                ev = self.info.get("recovery", {}).get(key)
+                if (last.get("next_retry_at") or "") > stamp():
                     return last
-                if n == 4:
-                    if not can_recover(last, stamp()):
+                if (
+                    last["reason"]
+                    in (
+                        "AUTH_INVALID",
+                        "ENTITLEMENT_INACTIVE",
+                        "DEFERRED_QUOTA",
+                        "IP_BANNED",
+                    )
+                    or inc_attempt > DOWNLOADS
+                ):
+                    if not can_recover(last, stamp(), ev):
                         return last
+                    generation += 1
+                    inc_attempt = 1
+                    recovery = ev
                 elif last["reason"] == "TRANSPORT_UNCERTAIN":
                     if key not in self.info.get(
                         "reconciled_keys", []
@@ -449,6 +529,8 @@ class Transport:
                     "DEFERRED_QUOTA",
                 ):
                     return last
+            if inc_attempt > DOWNLOADS or generation > GENERATIONS:
+                return last
             if service in self.halt or (s, k) in self.halt:
                 return pending(self.halt.get(service, self.halt.get((s, k))))
             if (
@@ -477,7 +559,10 @@ class Transport:
                 isolation=self.quarantine,
                 reserved_id=self.alloc(),
                 lifetime_attempt=n,
-                generation=(n - 1) // 3 + 1,
+                generation=generation,
+                incident_attempt=inc_attempt,
+                recovery_evidence=recovery,
+                commit=self.info.get("commit"),
                 update_id=self.info["update_id"],
                 job=self.info["job"],
                 run=self.info["run"],
@@ -522,7 +607,7 @@ class Transport:
                 self.halt[s, k] = reason
             if (
                 reason in ("IP_BANNED", "DEFERRED_QUOTA")
-                or n % 3 == 0
+                or inc_attempt == DOWNLOADS
                 and reason in ("TRANSIENT", "CONNECT_FAILED")
             ):
                 last["next_retry_at"] = (
@@ -535,6 +620,8 @@ class Transport:
                     {"MOPS": "html", "TAIFEX": "csv"}.get(s, "json") if proof else "bin"
                 )
                 fname = f"R3_{k}_{t}_{key[:16]}_{sha(body)}.{ext}"
+                if not proof:
+                    fname = f"isolated-{key}-{n}-{sha(body)}.bin"
                 m = fixed(
                     self.d,
                     target,
@@ -560,14 +647,14 @@ class Transport:
             if (
                 reason == "TRANSPORT_UNCERTAIN"
                 and key in self.info.get("reconciled_keys", [])
-                and n < 3
+                and inc_attempt < DOWNLOADS
             ):
-                time.sleep(2**n)
+                time.sleep(2 ** min(inc_attempt, 4))
                 continue
             if (
                 reason not in ("TRANSIENT", "CONNECT_FAILED", "FALSE_SUCCESS")
-                or n % 3 == 0
+                or inc_attempt == DOWNLOADS
             ):
                 return last
-            time.sleep(2**n)
+            time.sleep(2 ** min(inc_attempt, 4))
         return last

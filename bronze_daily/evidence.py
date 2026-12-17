@@ -115,7 +115,12 @@ def schedule(c, observed, blocked):
                 why = "NO_VERIFIED_CALENDAR"
             elif refs:
                 why = "HISTORICAL_UNIVERSE_OR_FIELD_PROOF_REQUIRED"
-            elif s in blocked or (s, k) in blocked:
+            elif (
+                s in blocked
+                or (s, k) in blocked
+                or (s, k, t) in blocked
+                or (s, "*", t[:7]) in blocked
+            ):
                 why = "UNRESOLVED_INVENTORY"
             elif s == "NDC" and t not in c["NDC"]:
                 why = "UNCONFIRMED_RELEASE"
@@ -167,9 +172,10 @@ def observations(setup, cache, prior):
     issues = []
     for x in setup["errors"]:
         if x[0] in ("COLLISION",):
-            blocked.add(setup["files"][x[1]]["source"])
+            m = setup["files"][x[1]]
+            blocked.add((m["source"], "*", m["month"]))
         else:
-            blocked.add(x[0])
+            blocked.add((x[0], "*", x[1]) if len(x) > 2 and len(x[1]) == 7 else x[0])
     for i, m in setup["files"].items():
         s, n = m["source"], m["name"]
         if i in cache:
@@ -189,11 +195,17 @@ def observations(setup, cache, prior):
                 ]
                 if critical:
                     if i in setup["pilots"]:
-                        blocked.add((s, setup["pilots"][i]["dataset"]))
+                        blocked.add(
+                            (
+                                s,
+                                setup["pilots"][i]["dataset"],
+                                setup["pilots"][i]["period"],
+                            )
+                        )
                     elif s == BACK:
                         blocked.add((s, n.split("__")[0]))
                     elif s in (*DAILY, "MOPS", "TAIFEX"):
-                        blocked.add(s)
+                        blocked.add((s, "*", m["month"]))
         elif i in prior:
             r = prior[i]
             k = r["dataset"]

@@ -2,6 +2,7 @@
 import datetime as dt,json,sys,time,os,re
 from .access import (FREE,BACK,Drive,DriveError,require,private,one,put,readback,identity,
                      FOLDER,locate,encode,safe,sha,stamp,account,TZ)
+from .policy import DOWNLOADS
 from .adapters import jobs,route,fetch,validate
 DAY='2026-12-16'
 def folder(d,p,name):
@@ -29,7 +30,7 @@ class Journal:
         key=sha(encode([s,k,date,url,(data or b'').decode()]))
         out=dict(source=s,dataset=k,requested=date,url=url,body=(data or b'').decode(),
                  calls=0,bytes=0,unit=key,folder=self.p,state='HOLD')
-        for n in range(1,4):
+        for n in range(1,DOWNLOADS+1):
             pre=key+'-'+str(n)
             raw=pre+'.bin';intent=pre+'.intent.json';failure=pre+'.error.json'
             out.update(attempt=n)
@@ -39,7 +40,7 @@ class Journal:
             elif intent in self.files:
                 if failure not in self.files:return dict(out,reason='UNKNOWN_RECONCILE_ONLY')
                 code=json.loads(readback(self.d,self.files[failure]))['reason']
-                if not retriable(code) or n==3:return dict(out,reason=code)
+                if not retriable(code) or n==DOWNLOADS:return dict(out,reason=code)
                 continue
             else:
                 require(not read_only and failure not in self.files,'UNEXPECTED_FETCH')
@@ -48,7 +49,7 @@ class Journal:
                 try:b=fetch(*item)
                 except Exception as e:
                     code=safe(e);self.add(failure,encode(dict(reason=code,at=stamp(),run=self.info['run'])))
-                    if not retriable(code) or n==3:return dict(out,reason=code)
+                    if not retriable(code) or n==DOWNLOADS:return dict(out,reason=code)
                     time.sleep(2**n);continue
                 self.add(raw,b,'application/octet-stream')
                 out['existing']=False

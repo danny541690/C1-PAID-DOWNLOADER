@@ -49,7 +49,41 @@ def native(s, k, t, b, v, known=None):
                     if s == "TWSE"
                     else ["開盤", "最高", "最低", "收盤", "成交股數"]
                 )
-                op, hi, lo, cl, vol = [number(r[fields.index(f)]) for f in labels]
+
+                def numeric(label):
+                    variants = [label]
+                    if s == "TPEx":
+                        variants += (
+                            [label + "價"]
+                            if label != "成交股數"
+                            else ["成交股數(股)", "成交股數（股）"]
+                        )
+                    cols = [
+                        i for i, field in enumerate(fields) if field.strip() in variants
+                    ]
+                    require(len(cols) == 1, "PRICE_COLUMN")
+                    val = r[cols[0]]
+                    result = number(val)
+                    require(
+                        result is not None
+                        or val is None
+                        or str(val).strip()
+                        in (
+                            "",
+                            "-",
+                            "--",
+                            "---",
+                            "----",
+                            "N/A",
+                            "除權",
+                            "除息",
+                            "除權息",
+                        ),
+                        "PRICE_FORMAT",
+                    )
+                    return result
+
+                op, hi, lo, cl, vol = map(numeric, labels)
                 require(vol is None or vol >= 0, "NEGATIVE_VOLUME")
                 if all(x is not None and x > 0 for x in (op, hi, lo, cl)):
                     require(lo <= min(op, cl) <= max(op, cl) <= hi, "OHLC")

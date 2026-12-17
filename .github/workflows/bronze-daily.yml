@@ -14,6 +14,7 @@ on:
     - cron: '37 14 * * *'
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: jarvis-099-bronze-daily
   cancel-in-progress: false
@@ -28,7 +29,7 @@ jobs:
       - run: python -B -m unittest discover -s bronze_daily -t .
   cycle1:
     needs: verify
-    if: github.repository == 'danny541690/C1-PAID-DOWNLOADER' && ((github.event_name == 'push' && github.ref == 'refs/heads/codex/bronze-daily-001-r2' && github.event.before == '6ab2c9af339ea875bfd7509c4e988fab3465abba' && github.event.head_commit.message == 'R3 reconcile monthly reports and incomplete public reads') || (github.ref == 'refs/heads/main' && vars.BRONZE_DAILY_ENABLED == 'YES' && (github.event_name == 'schedule' || inputs.mode == 'update')))
+    if: github.repository == 'danny541690/C1-PAID-DOWNLOADER' && ((github.event_name == 'push' && github.ref == 'refs/heads/codex/bronze-daily-001-r2' && github.event.before == '1616a2600635dad3b3779b84ce61fcd7be4a4006' && github.event.head_commit.message == 'R4 reconcile frozen Bronze gaps and publish audited lanes') || (github.ref == 'refs/heads/main' && vars.BRONZE_DAILY_ENABLED == 'YES' && (github.event_name == 'schedule' || inputs.mode == 'update')))
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -45,6 +46,7 @@ jobs:
           R3_REPAIR: ${{ github.event_name == 'push' }}
           R3_FIRST: ${{ github.event_name == 'push' }}
           ENABLED: ${{ vars.BRONZE_DAILY_ENABLED }}
+          GH_AUDIT_TOKEN: ${{ github.token }}
           WORKFLOW_SHA: ${{ github.workflow_sha }}
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
@@ -55,7 +57,7 @@ jobs:
         run: python -m bronze_daily.daily
   cycle2:
     needs: cycle1
-    if: needs.cycle1.outputs.more == 'yes'
+    if: ${{ !cancelled() && needs.cycle1.outputs.more == 'yes' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -65,7 +67,7 @@ jobs:
     steps: *bronze_steps
   cycle3:
     needs: cycle2
-    if: needs.cycle2.outputs.more == 'yes'
+    if: ${{ !cancelled() && needs.cycle2.outputs.more == 'yes' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -75,7 +77,7 @@ jobs:
     steps: *bronze_steps
   cycle4:
     needs: cycle3
-    if: needs.cycle3.outputs.more == 'yes'
+    if: ${{ !cancelled() && needs.cycle3.outputs.more == 'yes' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -85,7 +87,7 @@ jobs:
     steps: *bronze_steps
   cycle5:
     needs: cycle4
-    if: needs.cycle4.outputs.more == 'yes'
+    if: ${{ !cancelled() && needs.cycle4.outputs.more == 'yes' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -95,7 +97,7 @@ jobs:
     steps: *bronze_steps
   cycle6:
     needs: cycle5
-    if: needs.cycle5.outputs.more == 'yes'
+    if: ${{ !cancelled() && needs.cycle5.outputs.more == 'yes' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -105,7 +107,7 @@ jobs:
     steps: *bronze_steps
   cycle7:
     needs: cycle6
-    if: needs.cycle6.outputs.more == 'yes'
+    if: ${{ !cancelled() && needs.cycle6.outputs.more == 'yes' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -115,7 +117,7 @@ jobs:
     steps: *bronze_steps
   cycle8:
     needs: cycle7
-    if: needs.cycle7.outputs.more == 'yes'
+    if: ${{ !cancelled() && needs.cycle7.outputs.more == 'yes' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -125,7 +127,7 @@ jobs:
     steps: *bronze_steps
   cycle9:
     needs: cycle8
-    if: needs.cycle8.outputs.more == 'yes'
+    if: ${{ !cancelled() && needs.cycle8.outputs.more == 'yes' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -135,7 +137,7 @@ jobs:
     steps: *bronze_steps
   cycle10:
     needs: cycle9
-    if: needs.cycle9.outputs.more == 'yes'
+    if: ${{ !cancelled() && needs.cycle9.outputs.more == 'yes' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -145,7 +147,7 @@ jobs:
     steps: *bronze_steps
   cycle11:
     needs: cycle10
-    if: needs.cycle10.outputs.more == 'yes'
+    if: ${{ !cancelled() && needs.cycle10.outputs.more == 'yes' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -155,7 +157,7 @@ jobs:
     steps: *bronze_steps
   cycle12:
     needs: cycle11
-    if: needs.cycle11.outputs.more == 'yes'
+    if: ${{ !cancelled() && needs.cycle11.outputs.more == 'yes' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:

@@ -5,6 +5,7 @@ from .access import (
     BACK,
     FREE,
     Drive,
+    DriveError,
     TZ,
     one,
     locate,
@@ -151,7 +152,7 @@ def collect_unit(d, journal, row, today, task, root, remaining):
             state="STRUCTURE_OK",
         )
     else:
-        require(remaining >= 3, "BUDGET")
+        require(remaining >= CONFIG["attempts"], "BUDGET")
         evidence = journal.work(req)
         if evidence["state"] != "STRUCTURE_OK":
             return dict(evidence, status="REVIEW")
@@ -271,7 +272,27 @@ def issue_all(lease, stage, info, before, transport, results, mask, deadline):
     tasks = before["work"]
     new = 0
 
+    changes = []
+
     def attempt(x):
+        if x.get("scope") in ("EW", "EW_EX_FIXED"):
+            # Stop bad schemas at the first example; no blind bulk requests.
+            bad = next(
+                (
+                    v
+                    for v in results.copy().values()
+                    if v["unit"].get("scope") == x["scope"]
+                    and v["reason"].startswith(
+                        ("INVALID_", "HTTP_403", "FALSE_SUCCESS", "PROBE_HOLD")
+                    )
+                ),
+                None,
+            )
+            if bad:
+                return dict(
+                    reason="PROBE_HOLD", unit=x, key=logical(x), bytes=0, sent=False
+                )
+
         # Unknown Drive writes are not HTTP retry authorization.
         try:
             return transport.issue(x)
@@ -294,6 +315,7 @@ def issue_all(lease, stage, info, before, transport, results, mask, deadline):
                 info=info,
                 at=stamp(),
                 results=results,
+                hub=changes,
                 budget=transport.b,
                 halt={str(k): v for k, v in transport.halt.items()},
             ),
@@ -337,6 +359,9 @@ def issue_all(lease, stage, info, before, transport, results, mask, deadline):
         mask = load(d, info["sub"], "ACCEPTANCE_MASK.json")
         checkpoint()
     require(mask["universe"] == before["universe"], "MASK_DRIFT")
+    from .lanes import resumable, resources
+
+    resumable(results, info, transport.auth)
     queues = collections.defaultdict(collections.deque)
     for x in tasks:
         s = x["source"]
@@ -350,12 +375,19 @@ def issue_all(lease, stage, info, before, transport, results, mask, deadline):
     clock = time.monotonic()
     with ThreadPoolExecutor(CONFIG["source_threads"]) as pool:
         while pending or any(queues.values()):
+            capacity = resources(transport.b, results, queues, new - last)
+            if not changes or any(
+                capacity[k] != changes[-1][k]
+                for k in ("workers", "throttles", "services")
+            ):
+                changes.append(capacity)
             if time.monotonic() < deadline:
                 for s, q in queues.items():
                     if (
                         q
                         and s not in pending.values()
-                        and new - last + len(pending) < 25
+                        and len(pending) < capacity["workers"]
+                        and new - last + len(pending) < CONFIG["checkpoint_count"]
                     ):
                         pending[pool.submit(attempt, q.popleft())] = s
             if not pending:
@@ -371,12 +403,18 @@ def issue_all(lease, stage, info, before, transport, results, mask, deadline):
                 r = f.result()
                 results[r["key"]] = r
                 new += 1
-            if new - last >= 25 or time.monotonic() - clock >= 48 and new > last:
+            if (
+                new - last >= CONFIG["checkpoint_count"]
+                or time.monotonic() - clock >= CONFIG["checkpoint_seconds"]
+                and new > last
+            ):
                 checkpoint()
                 last = new
                 clock = time.monotonic()
     if last != new:
         checkpoint()
+    if changes:
+        record(d, stage, "B00.json.gz", changes)
     return sum(map(len, queues.values())), mask
 
 
@@ -402,7 +440,13 @@ def gather(d, base, info, keys=None):
 
 
 def deliver(d, sub, stage, info, before, mask, results, ledger):
+    from .hub import review_file
+
     def verify(r):
+        if before.get("classification"):
+            if r.get("recheck_only"):
+                return r
+            return review_file(d, r)
         if r["reason"] != "CAPTURED":
             return r
         try:
@@ -420,7 +464,26 @@ def deliver(d, sub, stage, info, before, mask, results, ledger):
     summary.update(
         before_sha=one(d, sub, "BEFORE.json.gz")["sha256Checksum"], drive=d.metrics()
     )
+    attachments = {}
+    if before.get("classification"):
+        from .lanes import publication
+
+        lanes, master = publication(
+            d, sub, before, info, mask, checked, ledger, summary, rows
+        )
+        attachments = {n: pack(v) for n, v in lanes.items()}
+        attachments["MASTER.json.gz"] = pack(
+            dict(
+                info=info,
+                summary=summary,
+                entries=master,
+                input_attachments=before["attachments"],
+                register={n: sha(v) for n, v in attachments.items()},
+                raw_authorized=False,
+            )
+        )
     docs = {
+        **attachments,
         "BEFORE_AFTER.csv": table(rows),
         "GAPS.csv": table(
             [
@@ -447,7 +510,7 @@ def deliver(d, sub, stage, info, before, mask, results, ledger):
         "SUMMARY.json": encode(summary),
     }
     text = [
-        "# FD-BRONZE-DAILY-001 R3",
+        "# FD-BRONZE-DAILY-001 R4",
         "",
         f"本輪資料狀態為 {summary['data_status']}，RAW 維持 HOLD。",
         "",
@@ -496,6 +559,15 @@ def run():
         os.getenv("R3_REPAIR") == "true"
         and ref == "refs/heads/codex/bronze-daily-001-r2"
     )
+    if repair:
+        from .hub import HEAD_HASH
+
+        check = load(d, one(d, p, "R3_RUNS")["id"], "CURRENT.json")
+        if not check.get("active"):
+            require(
+                check.get("latest", {}).get("sha256") == HEAD_HASH and info["job"] == 1,
+                "ALREADY_STARTED_OR_NEWER_HEAD",
+            )
     lease = Lease(d, p, info)
     base = lease.base
     a = lease.prev.get("active")
@@ -555,11 +627,36 @@ def run():
     result = {}
     receipt = None
     summary = None
+    if (
+        repair
+        and a["phase"] == "SCAN"
+        and "BEFORE.json.gz" not in names
+        and any(n.endswith((".gz", ".json")) for n in names)
+    ):
+        # Do not splice a partial inventory into a new snapshot.
+        a["abandoned_snapshot"] = sub
+        sub = folder(
+            d,
+            base,
+            a["update_id"]
+            + "-snapshot-"
+            + str(info["attempt"])
+            + "-"
+            + str(info["job"]),
+        )
+        a["sub"] = info["sub"] = sub
+        stage = folder(
+            d,
+            sub,
+            "job-" + info["run"] + "-" + str(info["attempt"]) + "-" + str(info["job"]),
+        )
+        names = unique(d, sub)
+        lease.publish(a, lease.prev.get("latest"))
     if "BEFORE.json.gz" not in names:
         if repair:
-            from .followup import plan_repair
+            from .hub import plan_repair
 
-            scan = plan_repair(d, root, base, sub, info, a["repair_parent"])
+            scan = plan_repair(d, root, p, base, sub, info, a["repair_parent"])
             done = len(scan["scope"])
         else:
             scan, done = scan_after_seed(d, root, p, sub, info, deadline)
@@ -641,14 +738,36 @@ def run():
             if a["phase"] == "SCAN" and a["used"] is None:
                 a["used"] = dict(before["budget"])
             require(a["used"] is not None, "CANNOT_RESTORE_BUDGET")
-            transfer = Transport(
-                d, root, base, info, a["used"], before["login"], before["work"]
-            )
+            auth = before["login"]
+            if any(
+                r["reason"] in ("DEFERRED_QUOTA", "AUTH_INVALID")
+                and (r.get("next_retry_at") or "") <= stamp()
+                for r in result.values()
+            ):
+                from .transfer import login
+
+                auth = login()
+            transfer = Transport(d, root, base, info, a["used"], auth, before["work"])
             transfer.restore(before["work"])
+            if auth is not before["login"] and all(
+                a["state"] == "PENDING_CAPABILITY_CHECK" for a in auth.values()
+            ):
+                transfer.halt.pop("FinMind", None)
             remaining, mask = issue_all(
                 lease, stage, info, before, transfer, result, mask, deadline
             )
             a["mask_sha"] = sha(encode(mask))
+            if (
+                not remaining
+                and any(
+                    r["reason"] in ("AUTH_INVALID", "DEFERRED_QUOTA")
+                    and (r.get("next_retry_at") or "") <= stamp()
+                    for r in result.values()
+                )
+                and not a.get("checked_recovery")
+            ):
+                a["checked_recovery"] = True
+                remaining = 1
             if (
                 not remaining
                 and any(r["reason"].startswith("RECONCILE_") for r in result.values())
@@ -687,12 +806,19 @@ def run():
         info=info,
         active=a,
         remaining=remaining,
+        deferred=[
+            dict(key=k, reason=r["reason"], next_retry_at=r.get("next_retry_at"))
+            for k, r in result.items()
+            if r["reason"]
+            in ("AUTH_INVALID", "IP_BANNED", "DEFERRED_QUOTA", "ENTITLEMENT_INACTIVE")
+        ],
         report=receipt,
         at=stamp(),
         execution_status=state,
         data_status=summary["data_status"] if summary else "PARTIAL",
         raw_authorized=False,
     )
+    lease.check()
     latest = record(d, stage, "CHECKPOINT.json", checkpoint)
     lease.publish(
         a if more else None,
@@ -716,4 +842,11 @@ if __name__ == "__main__":
             safe(e),
             [(os.path.basename(f.filename), f.lineno) for f in tb[-5:]],
         )
+        if os.getenv("GITHUB_OUTPUT") and (
+            isinstance(e, (TimeoutError, ConnectionError))
+            or isinstance(e, DriveError)
+            and e.code in (408, 429, 500, 502, 503, 504)
+        ):
+            with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                print("more=yes", file=f)
         sys.exit(2)

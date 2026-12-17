@@ -119,7 +119,7 @@ class Tests(unittest.TestCase):
                 dict(file="unknown"),
                 dict(bytes=42),
                 dict(sent=None),
-                dict(lifetime_attempt=3),
+                dict(lifetime_attempt=5),
                 dict(url="changed"),
                 dict(reserved_id=first["parent"]),
             ]:
@@ -127,9 +127,9 @@ class Tests(unittest.TestCase):
             self.assertEqual(client().issue(x), first)
             self.assertEqual(http.call_count, 1)
             info.update(run="linked", update_id="linked", reconciled_keys=[logical(x)])
-            self.assertEqual(client().issue(x)["lifetime_attempt"], 3)
+            self.assertEqual(client().issue(x)["lifetime_attempt"], 5)
             client().issue(x)
-            self.assertEqual(http.call_count, 3)
+            self.assertEqual(http.call_count, 5)
 
     def test_upload_interrupt_rebuild(self):
         from .test_r3 import TestR3

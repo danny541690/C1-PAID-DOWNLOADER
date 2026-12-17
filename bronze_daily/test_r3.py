@@ -269,7 +269,7 @@ class TestR3(unittest.TestCase):
             r = t.issue(self.x)
             self.client().issue(self.x)
             self.assertEqual(
-                (req.call_count, t.b["sent"], r["lifetime_attempt"]), (3, 3, 3)
+                (req.call_count, t.b["sent"], r["lifetime_attempt"]), (5, 5, 5)
             )
         for status, body, want in [
             (402, b"", "DEFERRED_QUOTA"),

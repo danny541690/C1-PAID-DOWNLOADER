@@ -240,7 +240,13 @@ def parse(m, b, pilot=None):
             dict(r, scope=part, period=t)
             for r in registry()
             if (r["source"], r["dataset"]) == (s, k)
-            for part in (("", "1") if s == "MOPS" else ("",))
+            for part in (
+                ("", "1")
+                if s == "MOPS"
+                else ("", "EW", "EW_EX_FIXED")
+                if s == "TPEx"
+                else ("",)
+            )
             if logical(dict(r, scope=part, period=t))[:16] == tag
         ]
         require(len(matched) == 1, "REQUEST_IDENTITY")

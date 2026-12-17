@@ -48,6 +48,11 @@ def route(s,k,d,scope=''):
     if ((s in EVENTS and k in dict(EVENTS[s])) or (s=='MOPS' and k in REPORT)
         or (s==BACK and k not in SETS) or (s in ('TDCC','TAIFEX') and k.startswith(('api_','form_','annual_','tick_')))):
         return request(s,k,d,scope)
+    if s=='TPEx' and scope in ('EW','EW_EX_FIXED'):
+        check((k,scope) in [('prices','EW_EX_FIXED'),('institutional','EW')],'UNEXPECTED_SCOPE')
+        date=d.replace('-','/')
+        path,args=('insti/dailyTrade',dict(type='Daily',sect='EW')) if k=='institutional' else ('afterTrading/otc',dict(type='EW'))
+        return 'https://www.tpex.org.tw/www/zh-tw/'+path+'?'+ENC(dict(date=date,response='json',**args)),None
     check(not scope or (s=='MOPS' and k in ('sii','otc') and scope=='1'),'UNEXPECTED_SCOPE')
     slash=d.replace('-','/')
     if s in DAILY:

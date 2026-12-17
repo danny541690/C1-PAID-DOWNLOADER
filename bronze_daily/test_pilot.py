@@ -27,7 +27,7 @@ class Test(unittest.TestCase):
             self.assertEqual(f.call_count,1)
     def test_cap(self):
         with patch.object(p,'fetch',side_effect=TimeoutError),patch.object(p.time,'sleep'):
-            self.assertEqual(self.journal().work(self.item)['calls'],3)
+            self.assertEqual(self.journal().work(self.item)['calls'],5)
             self.assertEqual(self.journal().work(self.item)['calls'],0)
     def test_timeout(self):
         with patch.object(p,'fetch',side_effect=[TimeoutError(),self.b]),patch.object(p.time,'sleep'):

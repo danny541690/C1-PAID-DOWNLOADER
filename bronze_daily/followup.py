@@ -422,7 +422,7 @@ def plan_repair(d, root, base, sub, info, last):
         r = after.get(key)
         if not r or r["reason"] != "TRANSPORT_UNCERTAIN":
             continue
-        if r["unit"]["source"] in blocked or not 0 < attempts[key] < 3:
+        if r["unit"]["source"] in blocked or not 0 < attempts[key] < CONFIG["attempts"]:
             continue
         try:
             old = unique(d, r["parent"])
@@ -462,7 +462,7 @@ def plan_repair(d, root, base, sub, info, last):
         else 2000000000
     )
     cap = budget(todo, {}, space)
-    cap["max_http_requests"] = sum(3 - attempts[logical(x)] for x in todo)
+    cap["max_http_requests"] = sum(CONFIG["attempts"] - attempts[logical(x)] for x in todo)
     cap["max_download_bytes"] = min(
         cap["max_download_bytes"],
         cap["max_http_requests"] * CONFIG["max_response_bytes"],

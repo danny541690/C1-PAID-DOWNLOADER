@@ -78,7 +78,8 @@ import calendar, io, zipfile, urllib.parse, http.client
 
 CONTROL = "R3_Control_Evidence_20261217.zip"
 PIN[CONTROL] = "e0cf6d542fef0ce86329c001ed2e8c14d3964654da1b920c3ea41f838686193c"
-RULES = "R3.20261217.1"
+from .policy import PROFILE as RULES, DOWNLOADS, REPAIRS, GENERATIONS
+
 CONFIG = dict(
     version=RULES,
     start=str(FLOOR),
@@ -87,7 +88,9 @@ CONFIG = dict(
     source_threads=5,
     per_provider_seconds=1.5,
     drive_max_rps=24,
-    attempts=3,
+    attempts=DOWNLOADS,
+    repair_attempts=REPAIRS,
+    generations=GENERATIONS,
     max_jobs=12,
     max_hours=24,
     idle_rounds=2,
