@@ -276,6 +276,7 @@ def read_candidate(d, x, wrong, pause):
         else:
             b = d.read(x["destination"])
             r.update(analyse(x, b, wrong))
+            r["issues"] = sorted(set(r["issues"]).union(r.get("quote_issues", [])))
             if x.get("comparison"):
                 r["comparison"] = x["comparison"]
                 try:
@@ -405,22 +406,31 @@ def collect(j, work, reg, wrong):
     issues = []
     refs = {}
     proofs = []
-    for c in j.links:
+    for pos,c in enumerate(j.links):
         if c["state"] != "BATCH":
             continue
         start, end = c["start"], c["processed"]
         need(len(found) == start, "COMMIT_GAP")
         r, body, quality = c["artifacts"]
+        intent = json.loads(j.load(r["name"],r["sha256"]))
+        need(0 <= start < end <= len(work) and intent["snapshot"] == j.snapshot and
+             intent["raw_authorized"] is False and intent["market_requests"] == 0 and
+             intent["tasks"] == [[x["task_key"],digest(["drive-read",x["file_id"],x["stored_sha256"]])]
+                                  for x in work[start:end]],"INTENT_DRIFT")
         rows_in = unpack(j.load(body["name"], body["sha256"]))
         ctl = json.loads(j.load(quality["name"], quality["sha256"]))
         need(
             independent(work[start:end], rows_in, reg) == ctl["keyset"]
-            and ctl["roundtrip"] == body,
+            and ctl["roundtrip"] == body and ctl["rows"] == end - start
+            and ctl["observed"] == c["validated"] == sum("sha256" in row for row in rows_in)
+            and ctl["lane_counts"] == lanes(work[start:end]),
             "REPLAY_FAILED",
         )
         controls.append(ctl)
+        # The next record authenticates this batch, not the one before it.
+        checkpoint = j.links[pos+1]["previous"] if pos+1 < len(j.links) else j.last
         proofs.append(
-            dict(checkpoint=c["previous"], batch=body, readback=quality, intent=r)
+            dict(checkpoint=checkpoint, previous=c["previous"], batch=body, readback=quality, intent=r)
         )
         for row in rows_in:
             k = row["file_id"]
@@ -544,6 +554,7 @@ def complete(j, d, a, history, cp, gh, tasks, reason):
         )
         put(("B%02d" % i if i <= 8 else "OTHER") + "_" + s + ".json.gz", ledger)
     need(sum(t["files"] for t in stats.values()) == len(work), "LANE_IMBALANCE")
+    need(len(found)==max(c["processed"] for c in j.links), "BATCH_TOTAL")
     put("B00.json.gz", proofs)
     put("DATE_PROBES.json.gz", calendar)
     put("NEXT_FILE_REVIEWS.json.gz", extra)
@@ -629,7 +640,7 @@ def complete(j, d, a, history, cp, gh, tasks, reason):
         ),
     )
     put("SUMMARY.json", status)
-    text = f"""# FD-BRONZE-QA-007 R3 終態
+    text = f"""# FD-BRONZE-QA-007 R3.1 終態
 全庫 {status['data']} / {status['global_decision']}。RAW 不放行。
 應有 {status['E']}，正確 {status['V']}，錯誤 {status['I']}，衝突 {status['C']}，未驗 {status['U']}，缺件 {status['M']}。完整率、已到正確率、驗證正確覆蓋率依序為 {status['coverage']}、{status['observed_accuracy']}、{status['verified_rate']}。None 表示母體或必要證據未齊。整期連續完整日未證。
 日程探查 {len(calendar)} 個，未識別到對應觀察 {len(missing)} 個，不能直接推論缺件。新檔案複核項 {len(extra)} 件，日更另帳 {len(prior['units'])} 單元。
