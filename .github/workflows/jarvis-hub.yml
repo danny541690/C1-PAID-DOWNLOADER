@@ -1,5 +1,5 @@
 name: JARVIS shared Hub
-run-name: JARVIS Hub | Bronze Auto R5
+run-name: JARVIS Hub | Bronze Auto R5.1
 on:
   push:
     branches: [main]
@@ -14,8 +14,8 @@ concurrency:
   group: fd-bronze-qa-007
   cancel-in-progress: false
 env:
-  BRONZE_WORKER_SHA: 'a338c007c970af3eed49df08719e8f29daf4d303'
-  BRONZE_MAIN_PARENT: '4725f4ad9445a15796ceb247e373b2d1391cf734' # deployment provenance only
+  BRONZE_WORKER_SHA: '2c96f333dbd5afa9eb8c0d2e55f3c89324e35fe0'
+  BRONZE_MAIN_PARENT: 'd8b2a1784f965342952cec73757d9f2cf7e9d675' # deployment provenance only
   PYTHONDONTWRITEBYTECODE: '1'
   PYTHONPATH: vendor_daily
 jobs:
