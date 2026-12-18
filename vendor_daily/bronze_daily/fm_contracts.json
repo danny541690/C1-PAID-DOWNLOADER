@@ -1,0 +1,601 @@
+{
+ "CnnFearGreedIndex": [
+  "macro",
+  "SERIES_RANGE",
+  [
+   "date"
+  ]
+ ],
+ "CrudeOilPrices": [
+  "macro",
+  "ENTITY_RANGE",
+  [
+   "date",
+   "name"
+  ]
+ ],
+ "GovernmentBondsYield": [
+  "macro",
+  "ENTITY_RANGE",
+  [
+   "date",
+   "name"
+  ]
+ ],
+ "InterestRate": [
+  "event",
+  "EVENT_RANGE",
+  [
+   "date",
+   "country"
+  ]
+ ],
+ "TaiwanAssetSwapFixedIncomeDaily": [
+  "daily",
+  "MARKET_DAY",
+  [
+   "date",
+   "stock_id"
+  ]
+ ],
+ "TaiwanAssetSwapOptionDaily": [
+  "daily",
+  "MARKET_DAY",
+  [
+   "date",
+   "stock_id"
+  ]
+ ],
+ "TaiwanBusinessIndicator": [
+  "monthly_vintage",
+  "SERIES_RANGE",
+  [
+   "date"
+  ]
+ ],
+ "TaiwanDailyShortSaleBalances": [
+  "daily",
+  "MARKET_DAY",
+  [
+   "date",
+   "stock_id"
+  ]
+ ],
+ "TaiwanExchangeRate": [
+  "fx",
+  "MARKET_DAY",
+  [
+   "date",
+   "currency"
+  ]
+ ],
+ "TaiwanFutOptDailyInfo": [
+  "snapshot",
+  "SNAPSHOT",
+  [
+   "code",
+   "type"
+  ]
+ ],
+ "TaiwanFuturesDaily": [
+  "derivatives",
+  "ENTITY_RANGE",
+  [
+   "date",
+   "futures_id",
+   "contract_date",
+   "trading_session"
+  ]
+ ],
+ "TaiwanFuturesDealerTradingVolumeDaily": [
+  "dealer",
+  "SERIES_RANGE",
+  [
+   "date",
+   "dealer_code",
+   "futures_id",
+   "is_after_hour"
+  ]
+ ],
+ "TaiwanFuturesFinalSettlementPrice": [
+  "settlement",
+  "EVENT_RANGE",
+  [
+   "date",
+   "futures_id",
+   "contract_month"
+  ]
+ ],
+ "TaiwanFuturesInstitutionalInvestors": [
+  "institutional",
+  "ENTITY_RANGE",
+  [
+   "date",
+   "futures_id",
+   "institutional_investors"
+  ]
+ ],
+ "TaiwanFuturesInstitutionalInvestorsAfterHours": [
+  "institutional",
+  "ENTITY_RANGE",
+  [
+   "date",
+   "futures_id",
+   "institutional_investors"
+  ]
+ ],
+ "TaiwanFuturesOpenInterestLargeTraders": [
+  "positions",
+  "ENTITY_RANGE",
+  [
+   "date",
+   "futures_id",
+   "contract_type"
+  ]
+ ],
+ "TaiwanFuturesSpreadTrading": [
+  "derivatives",
+  "ENTITY_RANGE",
+  [
+   "date",
+   "futures_id",
+   "contract_date",
+   "trading_session"
+  ]
+ ],
+ "TaiwanOptionDaily": [
+  "derivatives",
+  "ENTITY_RANGE",
+  [
+   "date",
+   "option_id",
+   "contract_date",
+   "strike_price",
+   "call_put",
+   "trading_session"
+  ]
+ ],
+ "TaiwanOptionDealerTradingVolumeDaily": [
+  "dealer",
+  "SERIES_RANGE",
+  [
+   "date",
+   "dealer_code",
+   "option_id",
+   "is_after_hour"
+  ]
+ ],
+ "TaiwanOptionFinalSettlementPrice": [
+  "settlement",
+  "EVENT_RANGE",
+  [
+   "date",
+   "option_id",
+   "contract_month"
+  ]
+ ],
+ "TaiwanOptionInstitutionalInvestors": [
+  "institutional",
+  "ENTITY_RANGE",
+  [
+   "date",
+   "option_id",
+   "institutional_investors",
+   "call_put"
+  ]
+ ],
+ "TaiwanOptionInstitutionalInvestorsAfterHours": [
+  "institutional",
+  "ENTITY_RANGE",
+  [
+   "date",
+   "option_id",
+   "institutional_investors",
+   "call_put"
+  ]
+ ],
+ "TaiwanOptionOpenInterestLargeTraders": [
+  "positions",
+  "ENTITY_RANGE",
+  [
+   "date",
+   "option_id",
+   "contract_type",
+   "put_call"
+  ]
+ ],
+ "TaiwanSecuritiesTraderInfo": [
+  "snapshot",
+  "SNAPSHOT",
+  [
+   "securities_trader_id"
+  ]
+ ],
+ "TaiwanStock10Year": [
+  "daily",
+  "MARKET_DAY",
+  [
+   "date",
+   "stock_id"
+  ]
+ ],
+ "TaiwanStockActiveETFInfo": [
+  "snapshot",
+  "SNAPSHOT",
+  [
+   "stock_id",
+   "type",
+   "category"
+  ]
+ ],
+ "TaiwanStockAfterHoursFixedPriceTrading": [
+  "session",
+  "MARKET_DAY",
+  [
+   "date",
+   "stock_id",
+   "market"
+  ]
+ ],
+ "TaiwanStockBalanceSheet": [
+  "filing",
+  "MARKET_DAY",
+  [
+   "date",
+   "stock_id",
+   "type"
+  ]
+ ],
+ "TaiwanStockCapitalReductionReferencePrice": [
+  "event",
+  "MARKET_RANGE",
+  [
+   "date",
+   "stock_id"
+  ]
+ ],
+ "TaiwanStockCashFlowsStatement": [
+  "filing",
+  "MARKET_DAY",
+  [
+   "date",
+   "stock_id",
+   "type"
+  ]
+ ],
+ "TaiwanStockConvertibleBondDaily": [
+  "bond",
+  "MARKET_DAY",
+  [
+   "date",
+   "cb_id",
+   "transaction_type"
+  ]
+ ],
+ "TaiwanStockConvertibleBondDailyOverview": [
+  "bond",
+  "MARKET_DAY",
+  [
+   "date",
+   "cb_id"
+  ]
+ ],
+ "TaiwanStockConvertibleBondInfo": [
+  "snapshot",
+  "SNAPSHOT",
+  [
+   "cb_id"
+  ]
+ ],
+ "TaiwanStockConvertibleBondInstitutionalInvestors": [
+  "bond",
+  "MARKET_DAY",
+  [
+   "date",
+   "cb_id"
+  ]
+ ],
+ "TaiwanStockConvertibleBondMonthlyAnalysis": [
+  "monthly",
+  "SERIES_RANGE",
+  [
+   "date",
+   "cb_id"
+  ]
+ ],
+ "TaiwanStockConvertibleBondPutProvision": [
+  "event",
+  "EVENT_RANGE",
+  [
+   "date",
+   "cb_id"
+  ]
+ ],
+ "TaiwanStockDayTrading": [
+  "daily",
+  "MARKET_DAY",
+  [
+   "date",
+   "stock_id"
+  ]
+ ],
+ "TaiwanStockDayTradingBorrowingFeeRate": [
+  "daily",
+  "MARKET_DAY",
+  [
+   "date",
+   "stock_id"
+  ]
+ ],
+ "TaiwanStockDayTradingSuspension": [
+  "interval",
+  "EVENT_RANGE",
+  [
+   "date",
+   "stock_id",
+   "end_date",
+   "reason"
+  ]
+ ],
+ "TaiwanStockDelisting": [
+  "event",
+  "EVENT_RANGE",
+  [
+   "date",
+   "stock_id"
+  ]
+ ],
+ "TaiwanStockDispositionSecuritiesPeriod": [
+  "interval",
+  "EVENT_RANGE",
+  [
+   "date",
+   "stock_id",
+   "disposition_cnt",
+   "period_start",
+   "period_end"
+  ]
+ ],
+ "TaiwanStockDividend": [
+  "event",
+  "EVENT_RANGE",
+  [
+   "date",
+   "stock_id"
+  ]
+ ],
+ "TaiwanStockDividendResult": [
+  "event",
+  "EVENT_RANGE",
+  [
+   "date",
+   "stock_id"
+  ]
+ ],
+ "TaiwanStockFinancialStatements": [
+  "filing",
+  "MARKET_DAY",
+  [
+   "date",
+   "stock_id",
+   "type"
+  ]
+ ],
+ "TaiwanStockHoldingSharesPer": [
+  "weekly",
+  "ENTITY_RANGE",
+  [
+   "date",
+   "stock_id",
+   "HoldingSharesLevel"
+  ]
+ ],
+ "TaiwanStockIndustryChain": [
+  "snapshot",
+  "SNAPSHOT",
+  [
+   "stock_id",
+   "industry",
+   "sub_industry"
+  ]
+ ],
+ "TaiwanStockInfo": [
+  "snapshot",
+  "SNAPSHOT",
+  [
+   "stock_id",
+   "type",
+   "industry_category"
+  ]
+ ],
+ "TaiwanStockInstitutionalInvestorsBuySell": [
+  "daily",
+  "MARKET_DAY",
+  [
+   "date",
+   "stock_id",
+   "name"
+  ]
+ ],
+ "TaiwanStockInstitutionalInvestorsBuySellWide": [
+  "daily",
+  "ENTITY_RANGE",
+  [
+   "date",
+   "stock_id"
+  ]
+ ],
+ "TaiwanStockMarginPurchaseShortSale": [
+  "daily",
+  "MARKET_DAY",
+  [
+   "date",
+   "stock_id"
+  ]
+ ],
+ "TaiwanStockMarginShortSaleSuspension": [
+  "interval",
+  "EVENT_RANGE",
+  [
+   "date",
+   "stock_id",
+   "end_date",
+   "reason"
+  ]
+ ],
+ "TaiwanStockMarketValue": [
+  "daily",
+  "MARKET_DAY",
+  [
+   "date",
+   "stock_id"
+  ]
+ ],
+ "TaiwanStockMarketValueWeight": [
+  "daily",
+  "MARKET_DAY",
+  [
+   "date",
+   "type",
+   "stock_id"
+  ]
+ ],
+ "TaiwanStockMonthPrice": [
+  "monthly",
+  "ENTITY_RANGE",
+  [
+   "stock_id",
+   "ymonth"
+  ]
+ ],
+ "TaiwanStockMonthRevenue": [
+  "monthly_filing",
+  "MARKET_DAY",
+  [
+   "date",
+   "stock_id",
+   "revenue_year",
+   "revenue_month"
+  ]
+ ],
+ "TaiwanStockPER": [
+  "daily",
+  "MARKET_DAY",
+  [
+   "date",
+   "stock_id"
+  ]
+ ],
+ "TaiwanStockParValueChange": [
+  "event",
+  "EVENT_RANGE",
+  [
+   "date",
+   "stock_id"
+  ]
+ ],
+ "TaiwanStockPrice": [
+  "daily",
+  "MARKET_DAY",
+  [
+   "date",
+   "stock_id"
+  ]
+ ],
+ "TaiwanStockPriceAdj": [
+  "adjusted",
+  "MARKET_DAY",
+  [
+   "date",
+   "stock_id"
+  ]
+ ],
+ "TaiwanStockPriceLimit": [
+  "daily",
+  "MARKET_DAY",
+  [
+   "date",
+   "stock_id"
+  ]
+ ],
+ "TaiwanStockSecuritiesLending": [
+  "multiple_per_key",
+  "MARKET_DAY",
+  [
+   "date",
+   "stock_id",
+   "transaction_type"
+  ]
+ ],
+ "TaiwanStockShareholding": [
+  "daily",
+  "MARKET_DAY",
+  [
+   "date",
+   "stock_id"
+  ]
+ ],
+ "TaiwanStockSplitPrice": [
+  "event",
+  "SNAPSHOT",
+  [
+   "date",
+   "stock_id"
+  ]
+ ],
+ "TaiwanStockSuspended": [
+  "interval",
+  "EVENT_RANGE",
+  [
+   "date",
+   "stock_id",
+   "suspension_time"
+  ]
+ ],
+ "TaiwanStockTotalInstitutionalInvestors": [
+  "daily",
+  "SERIES_RANGE",
+  [
+   "date",
+   "name"
+  ]
+ ],
+ "TaiwanStockTotalMarginPurchaseShortSale": [
+  "daily",
+  "SERIES_RANGE",
+  [
+   "date",
+   "name"
+  ]
+ ],
+ "TaiwanStockTotalReturnIndex": [
+  "daily",
+  "SERIES_RANGE",
+  [
+   "date",
+   "stock_id"
+  ]
+ ],
+ "TaiwanStockTradingDate": [
+  "calendar",
+  "SNAPSHOT",
+  [
+   "date"
+  ]
+ ],
+ "TaiwanStockWeekPrice": [
+  "weekly",
+  "ENTITY_RANGE",
+  [
+   "stock_id",
+   "yweek"
+  ]
+ ],
+ "TaiwanTotalExchangeMarginMaintenance": [
+  "macro",
+  "SERIES_RANGE",
+  [
+   "date"
+  ]
+ ]
+}
