@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from .policy import encode, sha, stamp
 from .journal import JournalError
+from .diagnostics import diagnostic
 
 
 def check(ok, code):
@@ -102,16 +103,25 @@ def scan(c, d, config):
     part = []
     nbytes = 0
     for x in c.register[cursor:cursor+cap]:
-        size = int((x.get('live') or {}).get('size') or 0)
+        if not isinstance(x,dict):
+            part.append(x)
+            continue
+        try:
+            size = max(0,int((x.get('live') or {}).get('size') or 0))
+        except (TypeError,ValueError,AttributeError):
+            size = 128*1024*1024
         if part and nbytes + size > 100*1024*1024:
             break
         nbytes += size
         part.append(x)
     def read(x):
-        r = {k:x[k] for k in ('task_key','file_id','destination','dataset','source','folder_period','scope')}
+        r = {k:x.get(k) for k in ('task_key','file_id','destination','dataset','source','folder_period','scope')}
         r.update(accepted=False, raw_authorized=False, expected_sha=x.get('stored_sha256'),
-                 request_key=sha(encode(['drive-read',x['file_id'],x['stored_sha256']])))
+                 request_key=sha(encode(['drive-read',x.get('file_id'),x.get('stored_sha256')])))
         try:
+            for field in ('task_key','file_id','dataset','source','folder_period','scope','stored_sha256'):
+                if field not in x:
+                    raise KeyError(field)
             live = x.get('live') or {}
             check(x['destination'], 'COPY_RESULT_UNKNOWN_NO_RESEND')
             check(live.get('accessible') and live.get('sha'), 'SNAPSHOT_REVIEW')
@@ -125,20 +135,30 @@ def scan(c, d, config):
             if x.get('stored_sha256') and live['sha'] != x['stored_sha256']:
                 r['issues'].append('HISTORICAL_HASH_REVISION_REVIEW')
         except Exception as exc:
+            r['diagnostic'] = diagnostic(exc,'HISTORY_READBACK')
             code = str(exc)
             r.update(issues=[code if code.isupper() and code.replace('_','').isalnum() and len(code)<80
                              else 'READ_OR_PARSER_'+type(exc).__name__.upper()],
                      http=getattr(exc, 'code', None))
         return r
     with ThreadPoolExecutor(max_workers=c.workers) as pool:
-        rows = list(pool.map(read, part))
-    check([x['task_key'] for x in rows] == [x['task_key'] for x in part] and
+        # Keep the original offset when a historical row has no key.
+        # The synthetic quarantine identifier is never a financial identity.
+        def scoped(i):
+            x = part[i]
+            if not isinstance(x,dict) or not isinstance(x.get('task_key'),str) or not x.get('task_key'):
+                return dict(task_key=sha(encode(['isolated',c.inheritance['register_sha'],cursor+i])),
+                    source=None, accepted=False,raw_authorized=False,offset=cursor+i,
+                    issues=['HISTORICAL_KEY_MISSING'])
+            return read(x)
+        rows = list(pool.map(scoped, range(len(part))))
+    check(all((r.get('offset') == cursor+i if r.get('issues') == ['HISTORICAL_KEY_MISSING'] else r['task_key']==x['task_key']) for i,(x,r) in enumerate(zip(part,rows))) and
           len(set(x['task_key'] for x in rows)) == len(rows), 'HISTORY_WINDOW_KEYS')
     end = cursor + len(rows)
     summary = dict(start=cursor,end=end,observed=sum('reference' in x for x in rows),
         source_requests=0, levels=dict(collections.Counter('L2' if x['issues'] else 'L0' for x in rows)),
         issues=dict(collections.Counter(k for x in rows for k in x['issues'])),
-        providers=dict(collections.Counter(x['source'] for x in rows)))
+        providers=dict(collections.Counter(x.get('source') or 'UNKNOWN' for x in rows)))
     evidence = encode(dict(summary=summary, rows=rows, register_sha=c.inheritance['register_sha']))
     saved = c.journal.put_blob(gzip.compress(evidence,mtime=0),kind='history-batch')
     check(gzip.decompress(c._read(saved)) == evidence, 'SCAN_READBACK')

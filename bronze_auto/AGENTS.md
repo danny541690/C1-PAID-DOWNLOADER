@@ -50,3 +50,7 @@ This uses the existing C1-PAID-DOWNLOADER Hub. This document does not prove depl
     GitHub receives runtime only. Link Reference/07 and global shared indexes.
 15. Report defined/implemented/integrated/offline-tested/deployed/live-verified
     separately. Code tests cannot certify historical financial correctness or speed.
+
+R5.1: refresh controls using a validated snapshot and preserve live settings
+without an override. Do not expose arbitrary exception text or locals.
+Isolate malformed rows with evidence and preserve all attempt budgets.

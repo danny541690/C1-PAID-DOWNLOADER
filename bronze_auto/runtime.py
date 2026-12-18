@@ -19,6 +19,7 @@ import zipfile
 import io
 import time
 
+from .diagnostics import diagnostic
 from .controller import Controller, initial_state, task_identity
 from .journal import ExistingDriveStore, Journal, JournalError, IntegrityError, UncertainWrite
 from .content_identity import read_content, ContentIdentityError
@@ -128,6 +129,16 @@ def stage_start(c, stage, writer):
                'steps': ['scope', 'rules_plan'], 'revision': c.revision}])
 
 
+def refresh_controls(current, updated):
+    # No override is a valid outcome. Never clear a live dictionary or its alias.
+    candidate = dict(current)
+    candidate.update(dict(updated))
+    controls = {k: candidate[k] for k in
+                ('workers','daily_enabled','history_enabled','repair_enabled') if k in candidate}
+    controls.setdefault('workers', 8)
+    return apply_controls(candidate, controls)
+
+
 def read_shared_context(c, d, bronze, project, config):
     """Read shared project evidence every invocation; old snapshots are context."""
     shared = one(d, bronze, '00_Shared_Data')['id']
@@ -183,8 +194,8 @@ def component_step(c, name, action):
             raise
         except Exception as exc:
             c.issue(sha(encode(['component',name])), name,'COMPONENT_DEFERRED',
-                    {'exception':type(exc).__name__})
-            c.commit([dict(type='COMPONENT_DEFERRED',component=name,exception=type(exc).__name__)])
+                    diagnostic(exc, name))
+            c.commit([dict(type='COMPONENT_DEFERRED',component=name,exception=type(exc).__name__,diagnostic=diagnostic(exc,name))])
             return dict(status='DEFERRED')
     incident = c.state.setdefault('component_incidents', {}).setdefault(name,
         {'attempts': 0, 'lifetime_attempts': 0, 'status': 'READY'})
@@ -206,7 +217,7 @@ def component_step(c, name, action):
         # The only authoritative state cannot be discarded or forged.
         raise
     except Exception as exc:
-        detail = {'component': name, 'exception': type(exc).__name__,
+        detail = {'component': name, 'exception': type(exc).__name__, 'diagnostic':diagnostic(exc,name),
                   'code': str(exc) if str(exc).replace('_', '').isalnum() else 'COMPONENT_FAILURE'}
         c.issue(sha(encode(['component', name])), name, 'COMPONENT_DEFERRED', detail)
         c.commit([{'type': 'COMPONENT_DEFERRED', **detail}])
@@ -983,7 +994,7 @@ def continue_work(c, d, config, *, deadline, request_budget, monotonic=time.mono
     history_available = bool(c.state['imports'].get('legacy') and
         config.get('history_enabled', True) and not c.state.get('maintenance', {}).get('history_paused'))
     limit = max(1, int(config.get('history_batches_per_stage', 128)))
-    heartbeat_at = monotonic()
+    heartbeat_at = getattr(c, '_heartbeat_at', monotonic())
     while monotonic() < deadline - 30:
         if on_heartbeat and monotonic() - heartbeat_at >= config.get('heartbeat_minutes', 15) * 60:
             on_heartbeat()
@@ -1065,6 +1076,7 @@ def production_tick(config, minutes, stage):
     c.daily_enabled = config.get('daily_enabled', True)
     c.repair_enabled = config.get('repair_enabled', True)
     c.history_enabled = config.get('history_enabled', True)
+    c._heartbeat_at = time.monotonic()
     c.reconcile()
     c.reconciled_in_process = True
     c.lifecycle = production.observe
@@ -1083,7 +1095,7 @@ def production_tick(config, minutes, stage):
     used = c.state.get('dispatch_sequence', 0) - before
     def heartbeat():
         updated = read_shared_context(c, d, bronze, project, config)
-        config.clear(); config.update(updated)
+        config.update(refresh_controls(config, updated))
         c.workers = config['workers']
         c.daily_enabled = config.get('daily_enabled', True)
         c.history_enabled = config.get('history_enabled', True)
@@ -1097,6 +1109,15 @@ def production_tick(config, minutes, stage):
                    'interval_minutes': config.get('heartbeat_minutes', 15)}])
     if os.getenv('GITHUB_EVENT_NAME')=='push':
         config['history_batches_per_stage']=1
+    # Exercise the same safe boundary even on a short deployment push.
+    if os.getenv('GITHUB_EVENT_NAME') == 'push':
+        heartbeat()
+        # A bounded recovery push proves the ordered cursor even when the
+        # source slice used its budget. Never repeat a source request here.
+        if (stage == 1 and c.history_enabled and getattr(c, 'inheritance', None)
+                and not c.state.get('maintenance', {}).get('history_paused')):
+            component_step(c, 'HISTORY_READBACK', lambda: reconcile_history(c,d,config))
+        c._heartbeat_at = time.monotonic()
     result = continue_work(c, d, config, deadline=deadline,
                            request_budget=max(0, config['max_requests_per_stage'] - used),
                            on_heartbeat=heartbeat)

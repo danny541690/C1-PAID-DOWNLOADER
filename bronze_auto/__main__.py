@@ -67,8 +67,10 @@ if __name__ == '__main__':
         main()
     except Exception as exc:
         # Keep credentials, private file IDs and server bodies out of Actions logs.
-        code = str(exc)
-        if not code.replace('_', '').isalnum() or len(code) > 110:
-            code = type(exc).__name__
-        print('HOLD: ' + code, file=sys.stderr)
+        from .diagnostics import diagnostic
+        from .journal import IntegrityError, StaleWriter, WriteConflict
+        detail = diagnostic(exc, 'HUB')
+        detail['level'] = 'L4' if isinstance(exc, (IntegrityError, StaleWriter, WriteConflict)) else 'UNCLASSIFIED'
+        print('HOLD: ' + type(exc).__name__, file=sys.stderr)
+        print(json.dumps(detail, ensure_ascii=True), file=sys.stderr)
         raise SystemExit(2)

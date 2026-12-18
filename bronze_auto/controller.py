@@ -11,8 +11,10 @@ from datetime import datetime, timezone
 from collections import Counter
 import json
 import time
+import traceback
 
 from . import coverage, lineage, scheduler
+from .diagnostics import diagnostic
 from .quality_projection import project_state_parts
 from .acceptance import validate_capture, content_receipt
 from .sources import provider_failure
@@ -170,7 +172,13 @@ class Controller:
         added = 0; bindings = []
         for t0 in tasks:
             t = deepcopy(t0)
-            key = task_identity(t)
+            try:
+                key = task_identity(t)
+            except (KeyError, TypeError, ValueError, AttributeError) as exc:
+                ident = sha(encode(['invalid-proposal',t]))
+                self.issue(ident, 'PLAN', 'ROW_SHAPE_UNPROVEN', diagnostic(exc,'PLAN'))
+                bindings.append(dict(type='PROPOSAL_ISOLATED',task_key=ident))
+                continue
             if key in self.state['tasks']:
                 # Re-enrollment cannot reset status, repair attempts or errors.
                 if self.state['tasks'][key]['task'].get('request') != t.get('request'):
@@ -328,6 +336,9 @@ class Controller:
             for fault in report.get('artifact_issues', [])
             if fault.get('expected', {}).get('id') in active_refs]
         self._isolate_artifact_faults(report)
+        for key,row in self.state['tasks'].items():
+            if 'status' not in row:
+                self._isolate(key,'RECONCILE',KeyError('status'))
         for key, row in self.state['tasks'].items():
             if row['status'] == 'IN_FLIGHT':
                 # An attempt counts even if the HTTP result is unknown.
@@ -418,7 +429,11 @@ class Controller:
         for key, row in ordered:
             if row['status'] not in ('PENDING', 'RETRY'):
                 continue
-            task = row['task']; account = source_account(task['provider'])
+            task = row['task']
+            if not isinstance(task.get('request'), dict) or row.get('phase') not in ('download','repair'):
+                self._isolate(key, 'PLAN', KeyError('phase' if row.get('phase') not in ('download','repair') else 'request'))
+                continue
+            account = source_account(task['provider'])
             if task['provider'].startswith('FinMind') and hasattr(self,'allowed_roles') and task['provider'] not in self.allowed_roles:
                 continue
             if self.state['provider_circuit'].get(task['provider'], {}).get('state') == 'PAUSED':
@@ -508,8 +523,12 @@ class Controller:
                                   'reason': 'SOURCE_RETURNED_NONBYTES'}])
                     continue
                 response = {k: v for k, v in reply.items() if k != 'body'}
+                if not isinstance(response.get('headers', {}), dict):
+                    response['headers'] = {}
+                    self.issue(key,'DOWNLOAD','DOCUMENTED_ALIAS_HEADERS_IGNORED',
+                               {'rule':'discard non-mapping optional transport metadata only'})
                 response['headers'] = {k: v for k, v in response.get('headers', {}).items()
-                                       if k.lower() in ('content-type', 'etag', 'last-modified', 'retry-after')}
+                                       if isinstance(k,str) and isinstance(v,str) and k.lower() in ('content-type', 'etag', 'last-modified', 'retry-after')}
                 response.pop('request_headers', None)
                 store = self.journal.store
                 if hasattr(store,'capture_context'):
@@ -593,6 +612,27 @@ class Controller:
         raise ValueError('CANDIDATE_READBACK_BUDGET_EXHAUSTED')
 
     def validate_one(self, key):
+        row = self.state['tasks'][key]
+        try:
+            return self._validate_capture_row(key)
+        except (KeyError, TypeError, AttributeError, IndexError, ValueError) as exc:
+            # Journal failures and uncertain writes must reach the writer fence.
+            if any(f.filename.endswith(('journal.py', 'durable.py'))
+                   for f in traceback.extract_tb(exc.__traceback__)):
+                raise
+            self._isolate(key, 'ACCEPT', exc)
+
+    def _isolate(self, key, phase, exc):
+        row = self.state['tasks'][key]
+        proof = diagnostic(exc, phase)
+        proof.update(task_key=key, attempt=row.get('active_attempt'),
+                     operation_id=row.get('operation_id'), checkpoint=self.journal.sequence)
+        row['status'] = 'QUARANTINED'
+        self.issue(key, phase, 'ROW_SHAPE_UNPROVEN', proof)
+        self.commit([dict(type='ROW_ISOLATED', diagnostic=proof, task_key=key,
+                          source_requests=0, accepted=False)])
+
+    def _validate_capture_row(self, key):
         row = self.state['tasks'][key]; task = row['task']
         response = row['response']
         try:
@@ -766,7 +806,7 @@ class Controller:
             code = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
             row['status'] = 'CAPTURED_HOLD'
             row['last_capture_failed'] = True
-            self.issue(key, 'ACCEPT', redact(code), row['pending_ref'])
+            self.issue(key, 'ACCEPT', redact(code), row.get('pending_ref'), observed=diagnostic(exc,'ACCEPT'))
             # Schema/scope ambiguity cannot be repaired by repeatedly fetching
             # identical bytes. A later verified parser/source correction may
             # open a recovery generation through an explicit event.
@@ -982,7 +1022,7 @@ class Controller:
         quality_label = ('COMPLETE_99_WITH_EXCEPTIONS' if self.state.get('maintenance', {}).get('history_paused')
             else 'REGISTERED_SCOPES_QUALIFIED' if official_quality['threshold_met']
             and not required_catalog_unknown and not missing_mandatory else 'PARTIAL_OR_UNKNOWN')
-        return dict(project='FD-BRONZE-QA-007', release='BRONZE-AUTO-R5',
+        return dict(project='FD-BRONZE-QA-007', release='BRONZE-AUTO-R5.1',
             checked_at=stamp(self.clock()), execution='CONTINUE' if pending else 'IDLE',
             quality=quality_label,
             financial_quality={'official_registered_scopes': official_quality,
