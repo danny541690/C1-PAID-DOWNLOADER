@@ -1,6 +1,5 @@
 """JARVIS shared 15-minute tick. No external dispatch, no model calls.
-Only the pinned deployment push may open a root. Later ticks can consume
-a committed CONTINUE or a clean expired read checkpoint under a new fenced lease.
+R3.2 only consumes the existing anchored R3.1 campaign. No bootstrap.
 """
 import json, os, re, subprocess, sys, time
 from . import qa007 as hub
@@ -11,8 +10,9 @@ from .qa007_scope import DOC, HISTORY, GATE, inv
 PIN = "9533410c528c860a0c7f5c8c1ac47ddd89a1982d"
 FLOW = ".github/workflows/jarvis-hub.yml"
 
-DEPLOY_BASE = "5705d7e1696034592b1f1af067136816b178e2e0"
-WORKER_BASE = "338595e3600c539a61c7eee8ea83b66f6ccf9307"
+DEPLOY_BASE = "f4d9ccf0766c6f3db32370e8406e44d63226e835"
+WORKER_BASE = "f2c81c735b7e2589c64af1511ff2f205331d38bb"
+R3 = "338595e3600c539a61c7eee8ea83b66f6ccf9307"
 CHANGES = {"bronzeqa/AGENTS.md", "bronzeqa/qa007_pulse.py", "bronzeqa/qa007.py",
            "bronzeqa/qa007_store.py", "bronzeqa_tests/test_qa007_r3.py"}
 
@@ -36,12 +36,13 @@ def admit(e, git):
         with open(e["GITHUB_EVENT_PATH"], encoding="utf-8") as src:
             need(deployment_push(e, json.load(src)), "UNAPPROVED_PUSH")
     need(git("rev-parse", "HEAD") == sha1, "PULSE_VERSION")
-    for rev, parent in (("HEAD", WORKER_BASE), ("HEAD^", PIN),
-                        ("HEAD^^", hub.PREVIOUS_SHA), ("HEAD^^^", hub.BASE)):
+    for rev, parent in (("HEAD", WORKER_BASE), ("HEAD^", R3), ("HEAD^^", PIN),
+                        ("HEAD^^^", hub.PREVIOUS_SHA), ("HEAD^^^^", hub.BASE)):
         need(git("show", "-s", "--format=%P", rev) == parent, "PULSE_VERSION")
     need(not git("status", "--porcelain"), "PULSE_TREE")
     delta = git("diff", "--no-renames", "--name-status", WORKER_BASE, "HEAD")
-    need(set(delta.splitlines()) == {"M\t"+f for f in CHANGES}, "PULSE_SCOPE")
+    need(set(delta.splitlines()) == {"M\t"+f for f in CHANGES} |
+         {"A\tbronzeqa/qa007_recovery.py", "A\tbronzeqa_tests/test_qa007_recovery.py"}, "PULSE_SCOPE")
     return sha1
 
 
@@ -90,7 +91,9 @@ def plan(d,p,revision,tick,allow_start,ended=None):
     if not checkpoints:return "RECONCILE_ONLY",None
     tail=json.loads(child(d,folder,checkpoints[-1]))
     need(tail["snapshot"]==snap and tail["raw_authorized"] is False,"TAIL_CHANGED")
-    if any(k.startswith("BLOCKED-") for k in names):return "BLOCKED",None
+    if tail["state"]=="BLOCKED":return "BLOCKED",None
+    if any(k.startswith("BLOCKED-") for k in names) and not tail.get("executor"):
+        return "RECONCILE_ONLY",None
     if tail["state"]=="TERMINAL":
         # A crash between TERMINAL and its private disposition needs reconciliation.
         if "CANDIDATE_ONLY.json" not in names or len(tail["artifacts"]) != 1:
@@ -115,6 +118,8 @@ def plan(d,p,revision,tick,allow_start,ended=None):
     return decision,(snap,run,tail["job"]+1,decision=="RECOVER")
 
 def pulse(e,d,revision):
+    # Keep the original bootstrap contract solely for isolated regression fixtures.
+    need(not isinstance(d, Drive), "BOOTSTRAP_DISABLED")
     cp,state,_,_,_,_=hub.locate(d)
     inv.pinned(hub.encode(cp),"checkpoint")
     inv.pinned(hub.encode(state),"state")
@@ -154,10 +159,11 @@ def main():
         revision=admit(os.environ,lambda *a:subprocess.check_output(["git",*a]).decode().strip())
         if sys.argv[1:]==["--verify"]:return
         need(sys.argv[1:]==["--tick"],"PULSE_ARGUMENT")
-        result=pulse(os.environ,Drive(),revision)
-        print("QA007_R31",result)
+        from .qa007_recovery import resume
+        result=resume(os.environ,Drive(),revision,terminal)
+        print("QA007_R32",result)
         if result in ("BLOCKED","RECONCILE_ONLY","LIMIT","PARTIAL_STOP"):sys.exit(1)
     except Exception as exc:
-        print("QA007_R31_BLOCKED",hub.safe(exc))
+        print("QA007_R32_BLOCKED",hub.safe(exc))
         sys.exit(1)
 if __name__=="__main__":main()

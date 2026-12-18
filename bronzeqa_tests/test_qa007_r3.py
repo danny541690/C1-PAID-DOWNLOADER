@@ -202,9 +202,9 @@ class Tick(TestCase):
                GITHUB_REPOSITORY=p.REPO)
         def git(*args):
             if args[0]=='rev-parse':return self.rev
-            if args[0]=='show':return {'HEAD':p.WORKER_BASE,'HEAD^':p.PIN,'HEAD^^':p.hub.PREVIOUS_SHA,
-                                       'HEAD^^^':p.hub.BASE}[args[-1]]
-            return '' if args[0]=='status' else '\n'.join('M\t'+f for f in p.CHANGES)
+            if args[0]=='show':return {'HEAD':p.WORKER_BASE,'HEAD^':p.R3,'HEAD^^':p.PIN,
+                                       'HEAD^^^':p.hub.PREVIOUS_SHA,'HEAD^^^^':p.hub.BASE}[args[-1]]
+            return '' if args[0]=='status' else '\n'.join('M\t'+f for f in p.CHANGES)+'\nA\tbronzeqa/qa007_recovery.py\nA\tbronzeqa_tests/test_qa007_recovery.py'
         return e,git
     def test_admit_main_uses_pinned_branch(self):
         e,git=self.env_git()

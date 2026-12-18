@@ -338,6 +338,22 @@ def groups(work):
         yield start, work[start:]
 
 
+def read_group(d, part, control, wrong, registered, pause):
+    with ThreadPoolExecutor(control["workers"]) as pool:
+        rs = list(pool.map(lambda x: read_candidate(d, x, wrong, pause), part))
+    for x, row in zip(part, rs):
+        reg = registered.get(x["destination"])
+        if (
+            reg
+            and row.get("sha256")
+            and (reg["sha256"], reg["parent"], int(reg["bytes"]))
+            != (row["sha256"], x["live"]["parent"], row["bytes"])
+        ):
+            row["issues"].append("DAILY_DRIFT")
+            row["observed_sha"] = row.pop("sha256")
+    return rs
+
+
 def batch(d, j, index, part, control, wrong, registered, pause):
     stem = "batch-%06d" % index
     intent = stem + ".intent"
@@ -358,18 +374,7 @@ def batch(d, j, index, part, control, wrong, registered, pause):
     )
     need(intent not in j.cache, "UNRECONCILED_INTENT")
     reservation = j.put(intent, payload)
-    with ThreadPoolExecutor(control["workers"]) as pool:
-        rs = list(pool.map(lambda x: read_candidate(d, x, wrong, pause), part))
-    for x, row in zip(part, rs):
-        reg = registered.get(x["destination"])
-        if (
-            reg
-            and row.get("sha256")
-            and (reg["sha256"], reg["parent"], int(reg["bytes"]))
-            != (row["sha256"], x["live"]["parent"], row["bytes"])
-        ):
-            row["issues"].append("DAILY_DRIFT")
-            row["observed_sha"] = row.pop("sha256")
+    rs = read_group(d, part, control, wrong, registered, pause)
     archive = packed(rs)
     ref1 = j.put(stem + ".json.gz", archive)
     # B10 operates on the freshly read artifact. Source bytes were hashed against the double census.
@@ -417,11 +422,16 @@ def collect(j, work, reg, wrong):
              intent["raw_authorized"] is False and intent["market_requests"] == 0 and
              intent["tasks"] == [[x["task_key"],digest(["drive-read",x["file_id"],x["stored_sha256"]])]
                                   for x in work[start:end]],"INTENT_DRIFT")
-        rows_in = unpack(j.load(body["name"], body["sha256"]))
+        from .qa007_recovery import read_rows
+        rows_in = read_rows(j, body, c.get("shards", []))
         ctl = json.loads(j.load(quality["name"], quality["sha256"]))
         need(
             independent(work[start:end], rows_in, reg) == ctl["keyset"]
             and ctl["roundtrip"] == body and ctl["rows"] == end - start
+            and ctl["raw_authorized"] is False
+            and ctl["held"] + ctl["observed"] == end - start
+            and ctl["issue_counts"] == Counter(i for row in rows_in for i in row["issues"])
+            and all(row["request_key"] == task[1] for row,task in zip(rows_in,intent["tasks"]))
             and ctl["observed"] == c["validated"] == sum("sha256" in row for row in rows_in)
             and ctl["lane_counts"] == lanes(work[start:end]),
             "REPLAY_FAILED",
@@ -430,7 +440,7 @@ def collect(j, work, reg, wrong):
         # The next record authenticates this batch, not the one before it.
         checkpoint = j.links[pos+1]["previous"] if pos+1 < len(j.links) else j.last
         proofs.append(
-            dict(checkpoint=checkpoint, previous=c["previous"], batch=body, readback=quality, intent=r)
+            dict(checkpoint=checkpoint, previous=c["previous"], batch=body, readback=quality, intent=r, shards=c.get("shards", []))
         )
         for row in rows_in:
             k = row["file_id"]
@@ -488,10 +498,12 @@ def complete(j, d, a, history, cp, gh, tasks, reason):
     parts, _, years = evaluate_groups(work, found, exp, changed)
     calendar = date_evidence(work, found, exp, changed)
     missing = [r for r in calendar if r["status"] == "NO_IDENTIFIED_OBSERVATION"]
+    from .qa007_recovery import official_gaps, save_report
+    published_gaps = official_gaps(prior,live,found,calendar)
     extra = backlog(issues, work, found)
     business = rollup(
         parts,
-        seed["sign"] == after and len(found) == len(work) and not extra and not outside,
+        seed["sign"] == after and len(found) == len(work) and not extra and not outside and not published_gaps,
     )
     r = digest(
         json.loads(
@@ -517,16 +529,17 @@ def complete(j, d, a, history, cp, gh, tasks, reason):
     stats = {}
 
     def put(n, v):
-        files.append(
-            j.put(
-                n,
-                (
-                    v
-                    if isinstance(v, bytes)
-                    else packed(v) if n.endswith(".gz") else encode(v)
-                ),
-            )
-        )
+        raw = v if isinstance(v,bytes) else packed(v) if n.endswith(".gz") else encode(v)
+        files.append(save_report(j,n,raw))
+
+    put("OFFICIAL_GAPS.json.gz", published_gaps)
+    put("RECOVERY_LOG.json.gz", [
+        dict(state=c["state"], processed=c["processed"], tick=c.get("tick"),
+             at=c.get("at"), attempt=c.get("attempt"), repair=c.get("repair"),
+             task_key=c.get("task_key"), events=c.get("write_events",[]),
+             checkpoint=j.links[i+1]["previous"] if i+1 < len(j.links) else j.last)
+        for i,c in enumerate(j.links)
+        if c["state"] in ("BLOCKED","PREPARE","LEASE") or c.get("write_events")])
 
     for i, s in enumerate((*LANES, "OTHER"), 1):
         tickets = [x for x in work if x["source"] == s]
@@ -607,6 +620,9 @@ def complete(j, d, a, history, cp, gh, tasks, reason):
     status = dict(
         j.env,
         snapshot=j.snapshot,
+        executor=getattr(j,"executor",j.env["commit"]),
+        last_tick=getattr(j,"tick",j.env["run"]),
+        official_restore_candidates=len(published_gaps),
         cutoff=seed["cutoff"],
         finished=utc(),
         execution=reason,
@@ -640,12 +656,12 @@ def complete(j, d, a, history, cp, gh, tasks, reason):
         ),
     )
     put("SUMMARY.json", status)
-    text = f"""# FD-BRONZE-QA-007 R3.1 終態
+    text = f"""# FD-BRONZE-QA-007 R3.2 終態
 全庫 {status['data']} / {status['global_decision']}。RAW 不放行。
 應有 {status['E']}，正確 {status['V']}，錯誤 {status['I']}，衝突 {status['C']}，未驗 {status['U']}，缺件 {status['M']}。完整率、已到正確率、驗證正確覆蓋率依序為 {status['coverage']}、{status['observed_accuracy']}、{status['verified_rate']}。None 表示母體或必要證據未齊。整期連續完整日未證。
 日程探查 {len(calendar)} 個，未識別到對應觀察 {len(missing)} 個，不能直接推論缺件。新檔案複核項 {len(extra)} 件，日更另帳 {len(prior['units'])} 單元。
 本次 {reason}，登錄 {len(work)}，處理 {len(found)}，實體雜湊相符 {status['hash_verified_files']}。修正檔案索引 {len(fix['overlay'])} 筆，市場補抓 {fix['calls']} 次，業務採用仍為 0。未派 {len(work)-len(found)}。23 個待核對日中，重新比對且與舊統計一致 {comparison['replayed']} 日，詳 FIELD_REPLAY，未核准替換。舊工單 149351 張全留，隔離 148 份未採認。錯期排除 {repairs['actions']['EXCLUDE_WRONG_PERIOD']} 筆，採認替代 0 筆。
-{j.env['url']} · {j.env['commit']}
+根任務 {j.env['url']} · {j.env['commit']}。終驗版本 {status['executor']}，執行 {status['last_tick']}。
 以 CHECKPOINT 及 B00 的不可變批次讀回為準。分區、年度、來源、未決、修復與覆核分見 PARTITIONS、YEARS、MASTER、ISSUES、REPAIRS、B10。新快照另核變更，不直接重送。
 """
     put("RESULT.md", text.encode())

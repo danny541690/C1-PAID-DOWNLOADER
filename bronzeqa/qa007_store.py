@@ -9,11 +9,22 @@ from .storage import one, descend, utc
 sys.path.insert(
     0, str(Path(__file__).resolve().parents[1] / "scripts/jarvis099_bronze_migration")
 )
-from drive import Drive as BaseDrive, DriveError, UPLOAD, FIELDS, FILES
+from drive import Drive as BaseDrive, DriveError, UPLOAD, FIELDS, FILES, KNOWN
 from urllib.parse import quote
 
 
 class Drive(BaseDrive):
+    def page(self, q, token=None):
+        # The same controller-wide token bucket covers listing, reads and writes.
+        params = dict(q=q, pageSize=1000, spaces="drive",
+                      fields=f"nextPageToken,incompleteSearch,files({FIELDS},headRevisionId)")
+        if token:
+            params["pageToken"] = token
+        result = self._send("GET", FILES, params)
+        need(not result.get("incompleteSearch") and isinstance(result.get("files"), list),
+             "INCOMPLETE_SEARCH")
+        return result["files"], result.get("nextPageToken")
+
     def get(self, file_id):
         return self._send(
             "GET",
@@ -156,6 +167,18 @@ def reconcile(d, parent, original, changes, *, payload=False):
     return m, data
 
 
+def diagnostic(exc):
+    # Only the original allowlisted Drive reason is retained. Never serialize
+    # request headers, URLs, server text, arbitrary exception arguments or tokens.
+    if isinstance(exc, DriveError):
+        return dict(code=exc.code, reason=exc.reason if exc.reason in KNOWN | {
+            "transport", "httpError", "incompleteSearch", "paginationLoop"
+        } else "REDACTED", transient=exc.transient, retry_after=exc.retry_after)
+    if isinstance(exc,(TimeoutError,ConnectionError)):
+        return dict(code=0,reason=type(exc).__name__,transient=True)
+    return dict(code=None, reason="READBACK_CONFLICT", transient=False)
+
+
 def fixed(d, fid, p, n, b):
     # A single POST. An ambiguous return (including 409) is reconciled at exactly the reserved id.
     boundary = uuid4().hex
@@ -175,11 +198,32 @@ def fixed(d, fid, p, n, b):
             body,
             "multipart/related; boundary=" + boundary,
         )
-    except DriveError:
-        pass
-    m = d.get(fid)
-    need(m["name"] == n and m["id"] == fid and read(d, p, m, sha(b)) == b, "SLOT_LOST")
-    return ref(m)
+    except (DriveError, TimeoutError, ConnectionError) as exc:
+        first = diagnostic(exc)
+    else:
+        first = None
+    log = getattr(d, "write_events", None)
+    errors = []
+    event = dict(file_id=fid, parent=p, name=n, sha256=sha(b), size=len(b),
+                 stage="POST_THEN_VERIFY", first_post_error=first,
+                 post_attempts=1, get_errors=errors, **getattr(d, "write_context", {}))
+    try:
+        for probe in range(1, 4):
+            try:
+                m = d.get(fid)
+                need(m["name"] == n and m["id"] == fid and
+                     read(d, p, m, sha(b)) == b, "SLOT_LOST")
+                event.update(outcome="READ_BACK", proof=ref(m))
+                return ref(m)
+            except (DriveError, Stop, KeyError) as exc:
+                errors.append(dict(probe=probe, **diagnostic(exc)))
+                if not isinstance(exc, DriveError) or exc.code != 404 or probe == 3:
+                    event["outcome"] = "UNCONFIRMED"
+                    raise
+                time.sleep(2 ** (probe-1))
+    finally:
+        if log is not None and (first or errors):
+            log.append(dict(at=utc(), **event))
 
 
 class Journal:
@@ -369,7 +413,14 @@ class Journal:
             raw_authorized=False,
             **details,
         )
+        if hasattr(self, "executor"):
+            cp.update(executor=self.executor, write_events=list(self.d.write_events),
+                      window=1+(self.job-1)//POLICY["max_jobs"], release="R3.2")
+            self.checkpoint_pending = True
         self.last = self.put(self.next_name(), encode(cp), self.slot)
+        if hasattr(self, "executor"):
+            self.checkpoint_pending = False
+            del self.d.write_events[:len(cp["write_events"])]
         self.changes.clear()
         self.slot = cp["slot"]
         self.seq += 1
