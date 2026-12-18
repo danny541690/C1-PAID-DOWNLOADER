@@ -518,6 +518,10 @@ def _market(task, body, out):
             dates.append(_day(found.group(1)))
     _need(len(set(dates)) == 1, "CONTENT_DATE_MISSING_OR_CONFLICT")
     period = dates[0]; _check_requested(task, [period])
+    if (task['provider']=='TWSE' and task['dataset']=='lending' and not _clean(native_rows[-1][0])):
+        from .performance import lending
+        out['lending_total']=lending(table)
+        native_rows=native_rows[:-1]
     names = _column_names(fields)
     rows = [dict(zip(names, r), __period=period) for r in native_rows]
     codefield = names[code_index]
@@ -902,6 +906,8 @@ def coverage_contract(task, body, parsed):
     if provider in ("TWSE", "TPEx"):
         if not parsed.get("metadata_date_path"):
             return None
+        if parsed.get('lending_total'):
+            contract['lending_total']=parsed['lending_total']
         contract.update(fields_path=parsed["fields_path"], fields_mode="POSITIONAL",
                         metadata_date_path=parsed["metadata_date_path"])
     else:

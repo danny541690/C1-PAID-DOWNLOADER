@@ -54,3 +54,18 @@ This uses the existing C1-PAID-DOWNLOADER Hub. This document does not prove depl
 R5.1: refresh controls using a validated snapshot and preserve live settings
 without an override. Do not expose arbitrary exception text or locals.
 Isolate malformed rows with evidence and preserve all attempt budgets.
+
+R5.2 (2026-12-18)
+- A push verifies the pinned runtime only. Use the one existing Hub for dispatch
+  and schedule. No writer is allowed to dispatch another workflow.
+- QA007_CONTROL.json supports lanes keyed by the eight scheduler names. Each
+  may set enabled (boolean), weight (1..1000) and max_inflight (1..16).
+  Disabled queues retain receipts. Global workers bound the combined window.
+- Keep 80 as the history cap. Eight workers remain the starting point.
+  Require three comparable live windows, >=10% financial throughput gain,
+  unchanged correctness and healthy latency/backlog before raising the limit.
+- Recheck legacy route evidence before enrolling proven gaps. Classifications
+  of activity, OHLC and missing prices alone cannot authorize a price change.
+  Store the TWSE lending total separately, including its nonadditive limits.
+- Work-window metrics are operational. Use the journal chain for resumption,
+  never a delayed view. Preserve V/E >=99% only for a proven population.

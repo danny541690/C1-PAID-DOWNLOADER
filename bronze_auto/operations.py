@@ -18,6 +18,11 @@ def apply_controls(config, document):
         if type(document['workers']) is not int or not 1 <= document['workers'] <= 16:
             raise ValueError('WORKERS_MUST_BE_1_TO_16')
         updated['workers'] = document['workers']
+    if 'lanes' in document:
+        from .performance import controls
+        updated['lanes']=deepcopy(controls(document['lanes']))
+    if set(document) - {'workers','daily_enabled','history_enabled','repair_enabled','lanes','schema','project','version','updated_at','reason'}:
+        raise ValueError('CONTROL_UNKNOWN_KEY')
     if set(document) & {'sources', 'quality_threshold', 'credentials', 'paths', 'code'}:
         raise ValueError('CONTROL_CANNOT_REDEFINE_DATA_SCOPE')
     return updated

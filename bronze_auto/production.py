@@ -255,7 +255,7 @@ def gaps(c):
         env=dict(provider='FinMind_Free',dataset=x['target_dataset'],market=x['market'],
                  entity=x['entity'],gap_evidence=ref,frequency='DAY')
         for t in SourceRegistry().plan(env,x['period_start'],x['period_end'])['tasks']:
-            t.update(window='latest',work_kind='gap')
+            t.update(window=r['task'].get('window','latest'),work_kind='gap')
             if c._proven_free_gap(t):
                 todo.append(t)
     if todo:

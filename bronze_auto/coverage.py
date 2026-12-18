@@ -292,6 +292,11 @@ def _records(scope, raw, contract, *, materialized=None):
         if 'success_path' in contract:
             _need(_path(obj, contract['success_path']) in contract['success_values'], 'SOURCE_ERROR')
         rows = _path(obj, contract.get('records_path', []))
+        if 'lending_total' in contract:
+            from .performance import lending
+            _need(scope['provider']=='TWSE' and scope['dataset']=='lending' and
+                  contract['records_path']==['data'] and lending(obj)==contract['lending_total'],'TOTAL_CONTRACT')
+            rows=rows[:-1]
         if 'fields_path' in contract:
             fields = _path(obj, contract['fields_path'])
             _need(isinstance(fields, list) and all(isinstance(x, str) for x in fields), 'FIELDS')

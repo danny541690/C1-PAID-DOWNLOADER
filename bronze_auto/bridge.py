@@ -114,7 +114,11 @@ def scan(c, d, config):
             break
         nbytes += size
         part.append(x)
+    import time
+    started=time.monotonic()
+    analyse=c.analyser
     def read(x):
+        begin=time.monotonic()
         r = {k:x.get(k) for k in ('task_key','file_id','destination','dataset','source','folder_period','scope')}
         r.update(accepted=False, raw_authorized=False, expected_sha=x.get('stored_sha256'),
                  request_key=sha(encode(['drive-read',x.get('file_id'),x.get('stored_sha256')])))
@@ -129,9 +133,18 @@ def scan(c, d, config):
             ref = dict(id=x['destination'], parent=live['parent'], name=live['path'].split('/')[-1],
                        size=int(live['size']), sha256=live['sha'])
             data = verified(d, ref)
-            r.update(c.analyser(x, data, set()))
+            read_done=time.monotonic()
+            r.update(analyse(x, data, set()))
+            r.update(read_seconds=read_done-begin,analyse_seconds=time.monotonic()-read_done)
+            if r.get('fm') and isinstance(r['fm'],dict):
+                flags=r['fm'].get('diagnostics',{})
+                if 'NULL_PRICE_REVIEW' in flags or 'OHLC' in flags:
+                    r['review_rule']='TRADE_STATUS_AND_UNADJUSTED_OFFICIAL_SESSION_REQUIRED'
             r['issues'] = sorted(set(r['issues']) | set(r.get('quote_issues', [])))
             r['reference'] = ref
+            if x['dataset']=='TaiwanStockPrice' and x['source']=='FinMind_Backer' and r['issues']:
+                from .performance import classify_prices
+                r['price_review']=classify_prices(data)
             if x.get('stored_sha256') and live['sha'] != x['stored_sha256']:
                 r['issues'].append('HISTORICAL_HASH_REVISION_REVIEW')
         except Exception as exc:
@@ -141,7 +154,10 @@ def scan(c, d, config):
                              else 'READ_OR_PARSER_'+type(exc).__name__.upper()],
                      http=getattr(exc, 'code', None))
         return r
-    with ThreadPoolExecutor(max_workers=c.workers) as pool:
+    opt=getattr(c,'lanes',{}).get('history_acceptance',{})
+    overlap=getattr(c,'overlap',None) if c.workers>1 and nbytes<=100*1024*1024 else None
+    width=min(opt.get('max_inflight',16),max(1,c.workers//2 if overlap else c.workers))
+    with ThreadPoolExecutor(max_workers=width) as pool:
         # Keep the original offset when a historical row has no key.
         # The synthetic quarantine identifier is never a financial identity.
         def scoped(i):
@@ -151,7 +167,11 @@ def scan(c, d, config):
                     source=None, accepted=False,raw_authorized=False,offset=cursor+i,
                     issues=['HISTORICAL_KEY_MISSING'])
             return read(x)
-        rows = list(pool.map(scoped, range(len(part))))
+        pending=[pool.submit(scoped,i) for i in range(len(part))]
+        if overlap:
+            overlap(c.workers-width)
+        rows=[job.result() for job in pending]
+    check(c.state['history_cursor']==cursor,'CURSOR_CHANGED')
     check(all((r.get('offset') == cursor+i if r.get('issues') == ['HISTORICAL_KEY_MISSING'] else r['task_key']==x['task_key']) for i,(x,r) in enumerate(zip(part,rows))) and
           len(set(x['task_key'] for x in rows)) == len(rows), 'HISTORY_WINDOW_KEYS')
     end = cursor + len(rows)
@@ -159,6 +179,10 @@ def scan(c, d, config):
         source_requests=0, levels=dict(collections.Counter('L2' if x['issues'] else 'L0' for x in rows)),
         issues=dict(collections.Counter(k for x in rows for k in x['issues'])),
         providers=dict(collections.Counter(x.get('source') or 'UNKNOWN' for x in rows)))
+    summary.update(read_worker_seconds=sum(r.get('read_seconds',0) for r in rows),
+                   analyse_worker_seconds=sum(r.get('analyse_seconds',0) for r in rows),
+                   bytes=sum(r.get('bytes',0) or 0 for r in rows),width=width,
+                   window_wall_seconds=time.monotonic()-started)
     evidence = encode(dict(summary=summary, rows=rows, register_sha=c.inheritance['register_sha']))
     saved = c.journal.put_blob(gzip.compress(evidence,mtime=0),kind='history-batch')
     check(gzip.decompress(c._read(saved)) == evidence, 'SCAN_READBACK')

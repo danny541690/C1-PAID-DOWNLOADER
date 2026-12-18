@@ -74,7 +74,10 @@ class Controller:
                 self.state.setdefault('external_receipts', {}).setdefault(ref['id'], ref)
         observations = (self.journal.store.drain_observations()
                         if hasattr(self.journal.store, 'drain_observations') else [])
-        return self.journal.commit(self.state, list(events) + observations, receipts=local)
+        start=time.monotonic()
+        result=self.journal.commit(self.state, list(events) + observations, receipts=local)
+        self.commit_seconds=getattr(self,'commit_seconds',0)+(time.monotonic()-start)
+        return result
 
     def issue(self, key, phase, code, evidence=None, *, context=None, observed=None):
         issue_id = sha(encode([key, phase, code]))
@@ -466,7 +469,7 @@ class Controller:
         return scheduler.select(candidates, self.state['tasks'], now,
             self.state['lane_served'], self.lane_weights, source_account,
             self.per_account_workers, remaining, limit=self.workers,
-            daily_enabled=self.daily_enabled)
+            daily_enabled=self.daily_enabled, options=getattr(self,"lanes",{}))
 
     def _fetch(self, key):
         try:
@@ -636,7 +639,8 @@ class Controller:
         row = self.state['tasks'][key]; task = row['task']
         response = row['response']
         try:
-            raw = self._candidate_read(key)
+            cached=getattr(self,'_parsed',{}).get(key)
+            raw = cached[2] if cached is not None else self._candidate_read(key)
         except ValueError as exc:
             row['status'] = 'CAPTURED_HOLD'; row['last_capture_failed'] = True
             row['last_validation_revision'] = self.revision
@@ -683,7 +687,11 @@ class Controller:
         evidence = {}; parsed = {}
         try:
             try:
-                parsed = self.inspect(task, raw, response)
+                memo=getattr(self,'_parsed',{}).pop(key,None)
+                if memo is not None and memo[0]==sha(raw):
+                    parsed=memo[1].result()
+                else:
+                    parsed = self.inspect(task, raw, response)
             except Exception as exc:
                 # Adapters receive bytes and must not mutate journal state. An
                 # unexpected parser exception is a task fault, not a Hub stop.
@@ -913,6 +921,9 @@ class Controller:
                     lines[accept_lane].append(key)
         return {'project': 'FD-BRONZE-QA-007', 'schema': 'R5_LEDGER_VIEWS',
                 'history_receipts':self.state.get('history_batches',[]),
+                'history_reviews':self.state.get('price_review_v1',{}),
+                'queue_observation':self.state.get('lane_snapshot',{}),
+                'basis_sequence':self.state.get('views_basis_sequence'),
                 'history_status':self.state.get('history_summary'),
                 'migration':self.state['imports'].get('campaign_migration'),
                 'imports':self.state['imports'].get('legacy'),
@@ -928,7 +939,35 @@ class Controller:
         captured = [k for k, r in self.state['tasks'].items() if r['status'] == 'CAPTURED']
         keys = scheduler.select(captured, self.state['tasks'], self.clock(),
             self.state['lane_served'], self.lane_weights, source_account, {}, {},
-            limit=self.acceptance_batch, acceptance=True)
+            limit=self.acceptance_batch, acceptance=True, options=getattr(self,"lanes",{}))
+        processed = 0
+        if not keys or time.monotonic()>=deadline:
+            return 0
+        # A parse is speculative. Publication still requires a fresh verified read.
+        if hasattr(self,'lanes') and self.workers>1 and len(keys)>1:
+            width=min(2,self.workers)
+            keys=keys[:width]
+            with ThreadPoolExecutor(max_workers=width) as pool:
+                self._parsed={}
+                try:
+                    for key in keys:
+                        row=self.state['tasks'][key]
+                        ref=row.get('pending_ref') or {}
+                        if (not isinstance(ref,dict) or type(ref.get('size'))!=int or ref['size']>4000000
+                            or row.get('readback_incidents') or not isinstance(row.get('response'),dict)
+                            or row['response'].get('status')!=200):
+                            continue
+                        try:
+                            raw=self._candidate_read(key)
+                        except ValueError:
+                            continue
+                        self._parsed[key]=(sha(raw),pool.submit(self.inspect,deepcopy(row['task']),raw,deepcopy(row['response'])),raw)
+                    return self._finish_keys(keys,deadline)
+                finally:
+                    self._parsed={}
+        return self._finish_keys(keys,deadline)
+
+    def _finish_keys(self,keys,deadline):
         processed = 0
         for key in keys:
             if time.monotonic() >= deadline:
@@ -967,6 +1006,11 @@ class Controller:
                 break
         # Bounded final acceptance leaves time for report and immutable commit.
         accepted += self._acceptance_slice(start + max_seconds)
+        if getattr(self,'defer_views',False):
+            return {'stage_activity':{'source_requests':used,'acceptance_tasks':accepted}}
+        from .performance import snapshot
+        self.state['lane_snapshot']=snapshot(self)
+        self.state['views_basis_sequence']=self.journal.sequence
         views = self.journal.put_blob(encode(self.ledger_views()), kind='ledgers')
         self.state['ledger_views'] = views
         report = self.report()
@@ -1022,7 +1066,7 @@ class Controller:
         quality_label = ('COMPLETE_99_WITH_EXCEPTIONS' if self.state.get('maintenance', {}).get('history_paused')
             else 'REGISTERED_SCOPES_QUALIFIED' if official_quality['threshold_met']
             and not required_catalog_unknown and not missing_mandatory else 'PARTIAL_OR_UNKNOWN')
-        return dict(project='FD-BRONZE-QA-007', release='BRONZE-AUTO-R5.1',
+        return dict(project='FD-BRONZE-QA-007', release='BRONZE-AUTO-R5.2',
             checked_at=stamp(self.clock()), execution='CONTINUE' if pending else 'IDLE',
             quality=quality_label,
             financial_quality={'official_registered_scopes': official_quality,

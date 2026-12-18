@@ -32,28 +32,42 @@ def lane_for(row, now, *, acceptance=False):
 
 
 def select(candidates, rows, now, served, lane_weights, account_fn, account_limits,
-           remaining, *, limit, daily_enabled=True, acceptance=False):
+           remaining, *, limit, daily_enabled=True, acceptance=False, options=None):
     """Pure weighted fair selection. Writer persists reservations before I/O.
 
     Free and Backer share one account. Acceptance has no provider quota and
     continues when daily mode is off. Eight lanes are not thread multipliers.
     """
     selected, used, virtual = [], Counter(), Counter(served)
-    available = list(candidates)
+    available = list(dict.fromkeys(candidates))
+    active = Counter()
+    options = options or {}
     while available and len(selected) < max(0, limit):
         eligible = []
         for index, key in enumerate(available):
             row = rows[key]; lane = lane_for(row, now, acceptance=acceptance)
             if not acceptance and not daily_enabled and lane.startswith('latest_'):
                 continue
+            opt = options.get(lane,{})
+            if not opt.get('enabled',True) or active[lane]>=opt.get('max_inflight',16):
+                continue
             account = account_fn(row['task']['provider'])
             if not acceptance and (used[account] >= account_limits.get(account, 1)
                                    or used[account] >= remaining.get(account, 0)):
                 continue
-            eligible.append((virtual[lane] / lane_weights[lane], index, key, lane, account))
+            due = row.get('next_due')
+            bonus = 0
+            if due:
+                try:
+                    from datetime import datetime
+                    bonus = min(1, max(0,(now-datetime.fromisoformat(due.replace('Z','+00:00'))).total_seconds())/3600)
+                except (TypeError,ValueError,AttributeError):
+                    pass
+            eligible.append(((virtual[lane]-bonus) / lane_weights[lane], index, key, lane, account))
         if not eligible:
             break
         _, index, key, lane, account = min(eligible)
+        active[lane]+=1
         selected.append(key); virtual[lane] += 1; used[account] += 1
         available.pop(index)
     return selected

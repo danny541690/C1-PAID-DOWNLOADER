@@ -997,12 +997,35 @@ def continue_work(c, d, config, *, deadline, request_budget, monotonic=time.mono
     heartbeat_at = getattr(c, '_heartbeat_at', monotonic())
     while monotonic() < deadline - 30:
         if on_heartbeat and monotonic() - heartbeat_at >= config.get('heartbeat_minutes', 15) * 60:
-            on_heartbeat()
             heartbeat_at = monotonic()
+            on_heartbeat()
+            if monotonic()>=deadline-60:
+                break
             history_available = bool(c.state['imports'].get('legacy') and
                 config.get('history_enabled', True) and not c.state.get('maintenance', {}).get('history_paused'))
         history_progress = False
-        if history_available and batches < limit:
+        live=hasattr(c,'lanes')
+        started=monotonic()
+        cursor=c.state.get('history_cursor',0)
+        initial=c.state.get('dispatch_sequence',0)
+        activity={}
+        def mix(free):
+            old=c.workers
+            try:
+                c.workers=free
+                c.defer_views=True
+                used=c.state.get('dispatch_sequence',0)-before
+                activity.update(c.tick(max_seconds=min(config.get('work_slice_seconds',90),max(0,deadline-monotonic()-60)),
+                    max_requests=max(0,request_budget-used))['stage_activity'])
+            finally:
+                c.workers=old
+                c.defer_views=False
+        if live:
+            if deadline-monotonic()<120:
+                break
+            ready=any(r['status']=='CAPTURED' for r in c.state['tasks'].values()) or bool(c.eligible())
+            c.overlap=mix if ready and c.workers>1 else None
+        if history_available and batches < limit and getattr(c,'lanes',{}).get('history_acceptance',{}).get('enabled',True):
             old_cursor = c.state.get('history_cursor')
             out = component_step(c, 'HISTORY_READBACK', lambda: reconcile_history(c, d, config))
             batches += 1
@@ -1011,8 +1034,21 @@ def continue_work(c, d, config, *, deadline, request_budget, monotonic=time.mono
                 history_available = False
         seconds = min(config.get('work_slice_seconds', 120), max(0, deadline - monotonic() - 20))
         used = c.state.get('dispatch_sequence', 0) - before
-        result = c.tick(max_seconds=seconds, max_requests=max(0, request_budget - used))
-        activity = result.get('stage_activity', {})
+        if live:
+            c.overlap=None
+            if not activity and (ready or not history_progress):
+                mix(c.workers)
+            from .performance import record_window
+            record_window(c,d,started,cursor,c.state.get('dispatch_sequence',0)-initial,activity.get('acceptance_tasks',0))
+            result={'stage_activity':activity}
+            c.state['work_status']='RUNNING' if history_progress or any(activity.values()) else 'NO_READY_TASK'
+            if not history_progress and request_budget<=used:
+                c.state['work_status']='REQUEST_BUDGET'
+            if batches>=limit and history_progress:
+                c.state['work_status']='WINDOW_LIMIT'
+        else:
+            result = c.tick(max_seconds=seconds, max_requests=max(0, request_budget - used))
+            activity = result.get('stage_activity', {})
         if not history_progress and not (activity.get('source_requests') or activity.get('acceptance_tasks')):
             break
     return result
@@ -1044,7 +1080,7 @@ def production_tick(config, minutes, stage):
     started = time.monotonic()
     # Bound the first push proof. The same Hub resumes the identical ledger.
     if os.getenv('GITHUB_EVENT_NAME')=='push':
-        minutes=min(minutes, 5)
+        return {'mode':'DEPLOYMENT_CHECK_ONLY','stage':stage,'source_requests':0}
     deadline = started + min(240, max(1, minutes)) * 60
     writer, epoch, revision = writer_identity(stage)
     d = existing_drive(); bronze, tasks, project = locations(d)
@@ -1070,13 +1106,22 @@ def production_tick(config, minutes, stage):
                    repair_enabled=config.get('repair_enabled', True),
                    history_enabled=config.get('history_enabled', True),
                    acceptance_batch=config.get('acceptance_batch', 16))
+    from .performance import configure, route_work, previous_reviews, revision_review
+    restored = c.state.get('active_controls',{})
+    if restored:
+        config=apply_controls(config,restored)
+    previous=journal.sequence
+    prior_time=c.state.get('stage',{}).get('finished_at') or c.state.get('last_heartbeat')
     stage_start(c, stage, writer)
+    c.state['resume_context']=dict(from_sequence=previous,previous_activity=prior_time,event=os.getenv('GITHUB_EVENT_NAME'),
+        previous_heartbeat=c.state.get('last_heartbeat'),at=stamp(c.clock()),startup_seconds=time.monotonic()-started)
     config = read_shared_context(c, d, bronze, project, config)
     c.workers = max(1, min(16, config['workers']))
     c.daily_enabled = config.get('daily_enabled', True)
     c.repair_enabled = config.get('repair_enabled', True)
     c.history_enabled = config.get('history_enabled', True)
-    c._heartbeat_at = time.monotonic()
+    configure(c,config)
+    c._heartbeat_at = started
     c.reconcile()
     c.reconciled_in_process = True
     c.lifecycle = production.observe
@@ -1092,35 +1137,34 @@ def production_tick(config, minutes, stage):
                            max(1, deadline - time.monotonic() - 30)),
            max_requests=min(config.get('startup_latest_requests', 24), config['max_requests_per_stage']))
     component_step(c,'HISTORY_PLAN',lambda: production.historical(c,config,datetime.now(TZ)))
+    component_step(c,'HISTORY_PLAN',lambda: route_work(c,config))
+    if time.monotonic()<deadline-180 and os.getenv('GITHUB_EVENT_NAME')!='push':
+        component_step(c,'PRICE_REVIEW',lambda: previous_reviews(c,d))
     used = c.state.get('dispatch_sequence', 0) - before
     def heartbeat():
         updated = read_shared_context(c, d, bronze, project, config)
         config.update(refresh_controls(config, updated))
-        c.workers = config['workers']
+        c.workers = min(c.workers,config['workers']) if config['workers']==c.state['active_controls'].get('workers') else config['workers']
+        configure(c,config)
         c.daily_enabled = config.get('daily_enabled', True)
         c.history_enabled = config.get('history_enabled', True)
         c.repair_enabled = config.get('repair_enabled', True)
         component_step(c, 'LATEST_PLAN', lambda: rolling_plan(c, config))
         if 'FinMind_Backer' in c.allowed_roles:
             component_step(c, 'BACKER_HEALTH', lambda: probe_changed_credentials(c))
+        component_step(c,'FRONTIERS',lambda: revision_review(c))
+        c.tick(max_seconds=0,max_requests=0)
+        if time.monotonic()<deadline-240:
+            component_step(c,'PRICE_REVIEW',lambda: previous_reviews(c,d))
         component_step(c,'FRONTIERS',lambda: production.report(c,config))
         c.state['last_heartbeat'] = stamp(c.clock())
         c.commit([{'type': 'HEARTBEAT', 'at': c.state['last_heartbeat'],
                    'interval_minutes': config.get('heartbeat_minutes', 15)}])
-    if os.getenv('GITHUB_EVENT_NAME')=='push':
-        config['history_batches_per_stage']=1
-    # Exercise the same safe boundary even on a short deployment push.
-    if os.getenv('GITHUB_EVENT_NAME') == 'push':
-        heartbeat()
-        # A bounded recovery push proves the ordered cursor even when the
-        # source slice used its budget. Never repeat a source request here.
-        if (stage == 1 and c.history_enabled and getattr(c, 'inheritance', None)
-                and not c.state.get('maintenance', {}).get('history_paused')):
-            component_step(c, 'HISTORY_READBACK', lambda: reconcile_history(c,d,config))
-        c._heartbeat_at = time.monotonic()
     result = continue_work(c, d, config, deadline=deadline,
                            request_budget=max(0, config['max_requests_per_stage'] - used),
                            on_heartbeat=heartbeat)
+    component_step(c,'FRONTIERS',lambda: revision_review(c))
+    c.tick(max_seconds=0,max_requests=0)
     component_step(c, 'LINEAGE', lambda: audit_registered_lineage(c, d, max_manifests=6))
     component_step(c,'FRONTIERS',lambda: production.report(c,config))
     component_step(c, 'MAINTENANCE', lambda: update_maintenance(c))

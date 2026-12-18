@@ -1,5 +1,5 @@
 {
-  "release": "BRONZE-AUTO-R5.1",
+  "release": "BRONZE-AUTO-R5.2",
   "project": "FD-BRONZE-QA-007",
   "repository": "danny541690/C1-PAID-DOWNLOADER",
   "timezone": "Asia/Taipei",
@@ -71,7 +71,7 @@
   },
   "request_budgets_are": "CONSERVATIVE_INITIAL_CONFIGURATION_NOT_PROVIDER_QUOTA_CLAIMS",
   "legacy_readbacks_per_batch": 80,
-  "work_slice_seconds": 240,
+  "work_slice_seconds": 90,
   "history_batches_per_stage": 160,
   "adoption_sha256": "94e80faee8aa3fd406b2bca94effc050a52c8effb286e5edab293979713edad8",
   "adoption_name": "QA007_R5_Adoption_CP168_94e80faee8aa.json.gz",
@@ -113,5 +113,39 @@
     "bronzeqa/repair_zip.py": "9453a28e42f0683096857658a967519875a5124f5a870504cc7002193bd7cdcd",
     "bronzeqa/runner.py": "cf8aa5dd510e79b0661f0a07bf7f07b99025e35bffde0aac31c360376ab7047b",
     "bronzeqa/storage.py": "7921f94a9c7cc43062372e3135f3950d6a41cb03b76746a5f86a702c4074f2a7"
+  },
+  "lanes": {
+    "history_download": {
+      "enabled": true,
+      "max_inflight": 16
+    },
+    "latest_download": {
+      "enabled": true,
+      "max_inflight": 16
+    },
+    "history_gap": {
+      "enabled": true,
+      "max_inflight": 16
+    },
+    "latest_gap": {
+      "enabled": true,
+      "max_inflight": 16
+    },
+    "history_repair": {
+      "enabled": true,
+      "max_inflight": 16
+    },
+    "latest_repair": {
+      "enabled": true,
+      "max_inflight": 16
+    },
+    "history_acceptance": {
+      "enabled": true,
+      "max_inflight": 16
+    },
+    "latest_acceptance": {
+      "enabled": true,
+      "max_inflight": 16
+    }
   }
 }
