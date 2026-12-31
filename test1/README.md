@@ -1,3 +1,7 @@
+# Investment V1.1 • 2026-12-31
+
+新入口與接續規則見 [CONTINUATION.md](CONTINUATION.md)。以下 Test 1 舊說明僅供原兩日切片工具參考。
+
 # JARVIS 0.99 • Investment V1 測試 1
 
 這是可放在既有 C1-PAID-DOWNLOADER 工作樹之外測試的 Python 模組。正式入口仍是既有 Hub。沒有新的排程、雲端寫入、交易或生產切換。不要把 Drive 私有輸入清單及任何輸出加入公開 Git。測試使用 Python 3.12，支援 3.11 以上。僅其他 33 項的活頁簿抽核需要 openpyxl。

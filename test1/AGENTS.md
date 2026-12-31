@@ -14,3 +14,14 @@ units or PIT. The branch Hub can only reconcile the pinned private incident.
 No new cron or tick and no overwrite or alteration of QA007. New incidents
 are limited to three attempts, including the first. Review prior evidence
 before any new dispatch. Never treat a prior scan as content verification.
+
+Investment V1.1 continuation
+Apply GOV1. Only the existing main Hub may run "investment continue".
+Verify the registered receipt, source root, workset and previous ledger before
+issuing work. Existing observations are not approvals. Preserve all attempts,
+including already exhausted incidents. A segment is an extension of the Test1
+ledger under its own registered private evidence folder, not a QA007 checkpoint.
+Reserve intent and candidate IDs before a write. Read back saved rows and
+ancestry before cursor advancement. Do not place private IDs, data or exceptions
+in public logs. No new permissions. No new cron. One segment stream for this
+frozen scope; code/input drift needs explicit reconciliation. REVIEW is not PASS.

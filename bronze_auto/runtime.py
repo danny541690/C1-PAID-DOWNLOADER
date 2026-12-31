@@ -26,7 +26,7 @@ from .content_identity import read_content, ContentIdentityError
 from .operations import apply_controls, bind_legacy_tasks, apply_legacy_binding, plan_history
 from .policy import encode, sha, stamp
 from .sources import HttpClient, SourceRegistry, default_specs, inspect_payload, coverage_contract
-from . import lineage
+from . import lineage, idle_gate
 
 FOLDER = 'application/vnd.google-apps.folder'
 BRONZE_HASH = '16e60f96fd42291cf4d5cb2fe089e43638d1a57cdee807408dec7dca84d50a75'
@@ -124,7 +124,8 @@ def stage_start(c, stage, writer):
     # workflow-level concurrency prevents another active Run. Interrupted work
     # is reconciled by intent+slot before a new stage writes business results.
     c.state['stage'] = dict(run=run, attempt=attempt, stage=stage, state='OPEN', writer=writer,
-                            started_at=stamp(c.clock()), previous=previous and previous.get('receipt'))
+                            started_at=stamp(c.clock()), previous=previous and previous.get('receipt'),
+                            counters_at_open=idle_gate.counters(c.state))
     c.commit([{'type': 'SCOPE_AND_RULES', 'writer': writer,
                'steps': ['scope', 'rules_plan'], 'revision': c.revision}])
 
@@ -780,6 +781,8 @@ def audit_registered_lineage(c, d, *, interval_hours=24, max_manifests=64):
             return datetime.min.replace(tzinfo=timezone.utc)
     needed = sorted((mid for mid in index if now - prior_time(mid) >= interval),
                     key=lambda mid: (prior_time(mid), mid))
+    if not needed:
+        return {'status': 'NOT_DUE', 'source_requests': 0}
     selected = []
     selected_set = set()
     for candidate in needed:
@@ -991,7 +994,7 @@ def continue_work(c, d, config, *, deadline, request_budget, monotonic=time.mono
     """Drain several batches in one stage, interleaving downloads and acceptance."""
     batches = 0; before = c.state.get('dispatch_sequence', 0)
     result = c.report()
-    history_available = bool(c.state['imports'].get('legacy') and
+    history_available = bool(not idle_gate.history_done(c.state) and c.state['imports'].get('legacy') and
         config.get('history_enabled', True) and not c.state.get('maintenance', {}).get('history_paused'))
     limit = max(1, int(config.get('history_batches_per_stage', 128)))
     heartbeat_at = getattr(c, '_heartbeat_at', monotonic())
@@ -1001,7 +1004,7 @@ def continue_work(c, d, config, *, deadline, request_budget, monotonic=time.mono
             on_heartbeat()
             if monotonic()>=deadline-60:
                 break
-            history_available = bool(c.state['imports'].get('legacy') and
+            history_available = bool(not idle_gate.history_done(c.state) and c.state['imports'].get('legacy') and
                 config.get('history_enabled', True) and not c.state.get('maintenance', {}).get('history_paused'))
         history_progress = False
         live=hasattr(c,'lanes')
@@ -1076,6 +1079,56 @@ def public_report(result, maintenance=None):
     return out
 
 
+def close_stage(c, stage, writer, reason, *, reuse=False):
+    """Commit before signalling stage 2. Missing output preserves the old path."""
+    opening = c.state['stage']['counters_at_open']
+    totals = {k: v - opening[k] for k, v in idle_gate.counters(c.state).items()}
+    require(all(n >= 0 for n in totals.values()), 'ACTIVITY_COUNTER_REGRESSION')
+    # Keep both report pointers on the complete, compatible report schema.
+    # The new checkpoint and event carry the current stage's independent totals.
+    receipt = c.state['last_report']
+    if reuse:
+        c.state['work_status'] = 'NO_READY_TASK'
+    c.state['stage'].update(state='CLOSED', finished_at=stamp(c.clock()), idle_reuse=reuse,
+                            receipt=receipt, stage2_required=bool(reason), follow_up=reason, stage_totals=totals)
+    c.commit([{'type': 'SAVE_AND_KNOWLEDGE', 'steps': ['execute', 'accept', 'save', 'knowledge'],
+               'writer': writer, 'report': receipt, 'idle_reuse': reuse,
+               'stage2_required': bool(reason), 'follow_up': reason, 'stage_totals': totals}])
+    output = os.getenv('GITHUB_OUTPUT')
+    if stage == 1 and output:
+        with open(output, 'a', encoding='utf-8') as stream:
+            stream.write('stage2_required=' + ('true' if reason else 'false') + '\n')
+    result = public_report(c.report(), c.state.get('maintenance'))
+    result.update(idle_reuse=reuse, stage2_required=bool(reason), follow_up=reason, stage_totals=totals)
+    if reuse:
+        result.update(execution='NO_READY_TASK', stage_activity=dict(source_requests=0, acceptance_tasks=0))
+    return result
+
+
+def unchanged_prefix(c, d, project, config):
+    """Only a confirmed sealed register can defer reloading old adoption bytes.
+
+    The original reader still runs on first use, changed identity/controls,
+    missing metadata, pending incidents or any regular (non-idle) path.
+    """
+    legacy = c.state.get('imports', {}).get('legacy', {})
+    ref = legacy.get('index')
+    incident = c.state.get('component_incidents', {}).get('PREFIX_ADOPTION', {})
+    if (not ref or not legacy.get('sealed') or incident.get('status') != 'READY'
+            or not idle_gate.history_done(c.state)):
+        return False
+    try:
+        meta = one(d, project, config['adoption_name'])
+        return (ref['parent'] == project and ref['id'] == meta['id']
+                and meta['name'] == ref['name'] == config['adoption_name']
+                and int(meta['size']) == int(ref['size'])
+                and meta['sha256Checksum'] == ref['sha256'] == config['adoption_sha256'])
+    except Exception:
+        # No mutation on this optional read. Fall through to the bounded
+        # adoption step, which retains its normal incident receipt.
+        return False
+
+
 def production_tick(config, minutes, stage):
     started = time.monotonic()
     # Bound the first push proof. The same Hub resumes the identical ledger.
@@ -1111,10 +1164,12 @@ def production_tick(config, minutes, stage):
     if restored:
         config=apply_controls(config,restored)
     previous=journal.sequence
-    prior_time=c.state.get('stage',{}).get('finished_at') or c.state.get('last_heartbeat')
+    closed_before = (c.state.get('stage') or {}).get('state') == 'CLOSED'
+    prior_time=(c.state.get('stage') or {}).get('finished_at') or c.state.get('last_heartbeat')
     stage_start(c, stage, writer)
     c.state['resume_context']=dict(from_sequence=previous,previous_activity=prior_time,event=os.getenv('GITHUB_EVENT_NAME'),
-        previous_heartbeat=c.state.get('last_heartbeat'),at=stamp(c.clock()),startup_seconds=time.monotonic()-started)
+        previous_heartbeat=c.state.get('last_heartbeat'),at=stamp(c.clock()),startup_seconds=time.monotonic()-started,
+        replay=dict(getattr(journal,'replay_profile',{})))
     config = read_shared_context(c, d, bronze, project, config)
     c.workers = max(1, min(16, config['workers']))
     c.daily_enabled = config.get('daily_enabled', True)
@@ -1122,23 +1177,43 @@ def production_tick(config, minutes, stage):
     c.history_enabled = config.get('history_enabled', True)
     configure(c,config)
     c._heartbeat_at = started
-    c.reconcile()
+    reconciliation = c.reconcile()
     c.reconciled_in_process = True
     c.lifecycle = production.observe
     c.allowed_roles = set()
     c.state.setdefault('epoch_family',sha(encode([journal.root_id,config['adoption_sha256']])))
-    component_step(c,'PREFIX_ADOPTION',lambda: bridge.adopt(c,d,project,config))
+    event = os.getenv('GITHUB_EVENT_NAME')
+    c.prefix_deferred = bool(event == 'schedule' and closed_before and c.state.get('idle_baseline')
+                             and not reconciliation.get('requires_reconciliation', True)
+                             and unchanged_prefix(c, d, project, config))
+    if not c.prefix_deferred:
+        component_step(c,'PREFIX_ADOPTION',lambda: bridge.adopt(c,d,project,config))
     from .recovery import probe_changed_credentials
     before = c.state.get('dispatch_sequence', 0)
-    component_step(c, 'LATEST_PLAN', lambda: rolling_plan(c, config))
-    if 'FinMind_Backer' in c.allowed_roles:
+    # Re-evaluate eligibility, current source cutoffs, controls and role budgets
+    # on *every* wake. A previous NO_READY_TASK is not a dispatch decision.
+    planned_at = c.clock()
+    plan = component_step(c, 'LATEST_PLAN', lambda: rolling_plan(c, config, planned_at))
+    if isinstance(plan, dict) and plan.get('status') == 'DEFERRED':
+        planned_at = None
+    if 'FinMind_Backer' in c.allowed_roles and idle_gate.backer_paused(c.state):
         component_step(c,'BACKER_HEALTH',lambda: probe_changed_credentials(c))
+    audited = False
+    if idle_gate.can_reuse(c, event, closed_before, reconciliation, planned_at):
+        # Even a quiet source window can reveal a broken native artifact.
+        component_step(c, 'LINEAGE', lambda: audit_registered_lineage(c, d, max_manifests=6))
+        audited = True
+        if idle_gate.can_reuse(c, event, closed_before, reconciliation, planned_at):
+            return close_stage(c, stage, writer, None, reuse=True)
+    if c.prefix_deferred:
+        c.prefix_deferred = False
+        component_step(c,'PREFIX_ADOPTION',lambda: bridge.adopt(c,d,project,config))
     c.tick(max_seconds=min(max(1, config.get('startup_latest_minutes', 8)) * 60,
                            max(1, deadline - time.monotonic() - 30)),
            max_requests=min(config.get('startup_latest_requests', 24), config['max_requests_per_stage']))
     component_step(c,'HISTORY_PLAN',lambda: production.historical(c,config,datetime.now(TZ)))
     component_step(c,'HISTORY_PLAN',lambda: route_work(c,config))
-    if time.monotonic()<deadline-180 and os.getenv('GITHUB_EVENT_NAME')!='push':
+    if time.monotonic()<deadline-180 and idle_gate.review_due(c):
         component_step(c,'PRICE_REVIEW',lambda: previous_reviews(c,d))
     used = c.state.get('dispatch_sequence', 0) - before
     def heartbeat():
@@ -1150,11 +1225,11 @@ def production_tick(config, minutes, stage):
         c.history_enabled = config.get('history_enabled', True)
         c.repair_enabled = config.get('repair_enabled', True)
         component_step(c, 'LATEST_PLAN', lambda: rolling_plan(c, config))
-        if 'FinMind_Backer' in c.allowed_roles:
+        if 'FinMind_Backer' in c.allowed_roles and idle_gate.backer_paused(c.state):
             component_step(c, 'BACKER_HEALTH', lambda: probe_changed_credentials(c))
         component_step(c,'FRONTIERS',lambda: revision_review(c))
         c.tick(max_seconds=0,max_requests=0)
-        if time.monotonic()<deadline-240:
+        if time.monotonic()<deadline-240 and idle_gate.review_due(c):
             component_step(c,'PRICE_REVIEW',lambda: previous_reviews(c,d))
         component_step(c,'FRONTIERS',lambda: production.report(c,config))
         c.state['last_heartbeat'] = stamp(c.clock())
@@ -1165,12 +1240,16 @@ def production_tick(config, minutes, stage):
                            on_heartbeat=heartbeat)
     component_step(c,'FRONTIERS',lambda: revision_review(c))
     c.tick(max_seconds=0,max_requests=0)
-    component_step(c, 'LINEAGE', lambda: audit_registered_lineage(c, d, max_manifests=6))
-    component_step(c,'FRONTIERS',lambda: production.report(c,config))
-    component_step(c, 'MAINTENANCE', lambda: update_maintenance(c))
-    c.state['stage'].update(state='CLOSED', finished_at=stamp(c.clock()),
-                            receipt=c.state['last_report'])
-    c.commit([{'type': 'SAVE_AND_KNOWLEDGE', 'steps': ['execute', 'accept', 'save', 'knowledge'],
-               'writer': writer, 'report': c.state['last_report']}])
-    # The Actions log contains only aggregate results, never private object IDs.
-    return public_report(c.report(), c.state.get('maintenance'))
+    if not audited:
+        component_step(c, 'LINEAGE', lambda: audit_registered_lineage(c, d, max_manifests=6))
+    checked_at = c.clock()
+    frontiers = component_step(c,'FRONTIERS',lambda: production.report(c,config))
+    maintenance = component_step(c, 'MAINTENANCE', lambda: update_maintenance(c))
+    reason = idle_gate.work_reason(c, reconciliation, planned_at)
+    if any(isinstance(result, dict) and result.get('status') == 'DEFERRED'
+           for result in (frontiers, maintenance)):
+        c.state.pop('idle_baseline', None)
+        reason = 'PROJECTION_RETRY'
+    elif not reason:
+        idle_gate.set_baseline(c, checked_at)
+    return close_stage(c, stage, writer, reason)

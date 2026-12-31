@@ -41,6 +41,12 @@ def main():
     tick = commands.add_parser('tick')
     tick.add_argument('--minutes', type=int, default=240)
     tick.add_argument('--stage', type=int, default=1)
+    iv = commands.add_parser('investment')
+    iv.add_argument('mode', choices=('plan','sample','continue'))
+    for tag in ('snapshot','cache','state'):
+        iv.add_argument('--'+tag)
+    iv.add_argument('--workers',type=int,choices=range(1,5),default=3)
+    iv.add_argument('--seconds',type=int,default=480)
     commands.add_parser('catalog')
     commands.add_parser('test1-inventory')
     trace = commands.add_parser('trace')
@@ -56,6 +62,10 @@ def main():
     args = parser.parse_args()
     if args.command == 'verify-release':
         result = verify_release(args.manifest)
+    elif args.command == 'investment':
+        verify_release('bronze_auto/release.json')
+        from test1.bootstrap import driver
+        result = driver(args)
     elif args.command == 'tick':
         from .runtime import production_tick
         result = production_tick(json.loads(Path(args.config).read_text()), args.minutes, args.stage)

@@ -15,5 +15,12 @@
     "silver",
     "gold",
     "issues"
-  ]
+  ],
+  "continuation": {
+    "receipt_sha256": "1a016fa5a716bcf66c5b791056d04dd51b68187f8fd738c44c0c5fa03b3acf88",
+    "official_publish": false,
+    "batch_limit": 192,
+    "source": "frozen_test1",
+    "max_attempts": 3
+  }
 }

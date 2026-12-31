@@ -593,6 +593,8 @@ class Journal:
         self._state_shard_cache: dict[str, dict[str, dict[str, Any]]] = {}
         self._state_shard_refs: list[dict[str, Any]] = []
         self.state_storage_profile: dict[str, Any] = {}
+        self.replay_profile: dict[str, Any] = {}
+        self._replay = None
 
     @classmethod
     def open_or_bootstrap(cls, store: Store, writer_id: str, *, writer_epoch: int = 0,
@@ -606,7 +608,11 @@ class Journal:
         rejected rather than selecting one and silently losing the other.
         """
         store.validate_scope()
-        roots = [row for row in store.children() if row["name"] == "ROOT.json"]
+        # PersistentStore has already completed an inventory for this run.
+        # Never use a prior invocation's view to select an active head.
+        inventory = (store.initial.values() if hasattr(store, 'replaying')
+                     and hasattr(store, 'initial') else store.children())
+        roots = [row for row in inventory if row["name"] == "ROOT.json"]
         if len(roots) > 1:
             raise IntegrityError("MULTIPLE_ROOTS_REQUIRE_RECONCILIATION")
         root_id = roots[0]["id"] if roots else store.generate_id()
@@ -650,7 +656,10 @@ class Journal:
                     "head": copy.deepcopy(journal._head)}
         # A dedicated folder may contain candidates from interrupted bootstrap,
         # but may not silently switch to a second independent root.
-        if any(row["name"] == "ROOT.json" for row in store.children()):
+        children = store.children()
+        if any(row["name"].startswith("CHECKPOINT-") for row in children):
+            raise IntegrityError("MISSING_ROOT_WITH_EXISTING_HISTORY")
+        if any(row["name"] == "ROOT.json" for row in children):
             raise IntegrityError("ANOTHER_PINNED_ROOT_ALREADY_EXISTS")
         state_ref, _, _, _ = journal._store_state(state)
         root = {"kind": "qa007-r4-root", "schema_version": SCHEMA, "project": PROJECT,
@@ -842,8 +851,17 @@ class Journal:
 
     content_addressed = put_blob
 
-    def begin(self) -> dict[str, Any]:
-        """Validate the chain and capture its one current successor slot."""
+    def begin(self, *, use_anchors: bool = True) -> dict[str, Any]:
+        """Verify ROOT, checkpoint links and state without writing any objects.
+
+        Setting use_anchors=False forces a direct read of every checkpoint and
+        event. By default, immutable acceleration packs can supply canonical
+        bytes for a verified prefix. The current private inventory and actual
+        checkpoint slots remain the authority.
+        """
+        from .journal_replay import Replay
+        self._begun = False
+        self._replay = None
         if self._pending:
             self.reconcile_pending()
         self.store.validate_scope()
@@ -860,6 +878,8 @@ class Journal:
                 and root.get("root_id") == self.root_id and root.get("project") == PROJECT
                 and root.get("folder_id") == self.store.folder_id and root_ref["name"] == "ROOT.json"):
             raise IntegrityError("ROOT_BINDING_INVALID")
+        replay = Replay(self.store, root_ref, rows, use_anchors)
+        self.replay_profile = replay.stats
         linked, events = {self.root_id, root["state"]["id"]}, {}
         artifact_faults, checked_artifacts = {}, {}
         head, current = root_ref, root
@@ -873,7 +893,7 @@ class Journal:
                 next_ref = self.store.get(slot)
             except MissingObject:
                 break
-            checkpoint = self._read_json(next_ref)
+            checkpoint, event_list = replay.at(sequence+1, next_ref)
             if not (checkpoint.get("kind") == "qa007-r4-checkpoint"
                     and checkpoint.get("schema_version") == SCHEMA
                     and checkpoint.get("root_id") == self.root_id
@@ -886,7 +906,6 @@ class Journal:
             if (type(new_epoch) is not int or new_epoch < old_epoch
                     or (new_epoch == old_epoch and checkpoint["writer_id"] != current["writer_id"])):
                 raise IntegrityError("CHECKPOINT_WRITER_FENCE_INVALID")
-            event_list = self._read_json(checkpoint["events"])
             if not isinstance(event_list, list):
                 raise IntegrityError("EVENTS_MUST_BE_LIST")
             for event in event_list:
@@ -903,7 +922,11 @@ class Journal:
                     try:
                         present = self.store.get(receipt["id"])
                         _match(present, receipt)
-                        if any(present.get(k) != receipt.get(k) for k in OBSERVATION_KEYS):
+                        # A list response may omit headRevisionId. Missing
+                        # optional counters alone must not force thousands of
+                        # redundant downloads of SHA-identical objects.
+                        if any(k in present and k in receipt and present[k] != receipt[k]
+                               for k in OBSERVATION_KEYS):
                             self.store.read(receipt["id"], receipt)
                     except Exception as exc:
                         artifact_faults[receipt["id"]] = {
@@ -915,6 +938,7 @@ class Journal:
             _match(self.store.get(checkpoint["state"]["id"]), checkpoint["state"])
             linked.update((next_ref["id"], checkpoint["state"]["id"], checkpoint["events"]["id"]))
             head, current, sequence = next_ref, checkpoint, sequence + 1
+        replay.finish(sequence, slot)
         if (self.writer_epoch < current["writer_epoch"]
                 or (self.writer_epoch == current["writer_epoch"]
                     and self.writer_id != current["writer_id"])):
@@ -925,6 +949,7 @@ class Journal:
         self._state, self._events, self._linked = state, events, linked
         self.artifact_issues = list(artifact_faults.values())
         self._quarantined_blob_ids = set(artifact_faults)
+        self._replay = replay
         self._begun = True
         return copy.deepcopy(state)
 
@@ -1001,6 +1026,8 @@ class Journal:
             self.store.read(receipt["id"], receipt)
             checked.append(copy.deepcopy(receipt))
             seen_receipts[receipt["id"]] = receipt
+        if self._replay is not None and self._replay.sealed:
+            self._replay.publish()
         state_ref, shard_cache, shard_refs, storage_profile = self._store_state(state)
         event_ref = self._blob(canonical(normalized), "events")
         checkpoint = {"kind": "qa007-r4-checkpoint", "schema_version": SCHEMA,
@@ -1054,7 +1081,7 @@ class Journal:
             self.begin()
         unlinked, unlinked_events, unexpected = [], [], []
         for row in self.store.children():
-            if row["id"] in self._linked or row['name'].startswith(('PREPARE--','DIAGNOSTIC--')):
+            if row["id"] in self._linked or row['name'].startswith(('PREPARE--','DIAGNOSTIC--','BLOB--journal-anchor--')):
                 continue
             if row["name"].startswith("BLOB--events--"):
                 try:

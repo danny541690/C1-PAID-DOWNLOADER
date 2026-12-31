@@ -75,3 +75,13 @@ catalog call on the isolated branch only. No tick, production commit, repair
 download, schedule or change to the QA007 journal. Only immutable private
 Test1 evidence in its registered history directory. Unknown populations and
 critical exceptions block release. Preserve previous attempts across retries.
+
+Investment V1.1 / 2026-12-31
+Only the default branch Hub can run the QA writer or Investment continuation.
+Keep one schedule and its existing concurrency group. Hash-verify all accelerated
+journal packs against the immutable source metadata, fall back on mismatch, and
+never use a pack as a new root. Quiet periods must still check for rolling due
+dates, reconciliation and control changes. Count the entire stage separately
+from the last work window. Stage 2 may be skipped only after a saved stage-1
+decision. The private Investment candidate job runs independently of QA idleness
+after safe closure and never publishes formal financial products.
