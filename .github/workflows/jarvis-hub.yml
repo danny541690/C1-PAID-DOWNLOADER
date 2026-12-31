@@ -1,11 +1,7 @@
 name: JARVIS shared Hub
 run-name: JARVIS Hub | R5.2 + Investment V1.1
+# Paused after Test 1 handoff. Do not resume this worker automatically.
 on:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/jarvis-hub.yml']
-  schedule:
-    - cron: '7,22,37,52 * * * *'
   workflow_dispatch:
 permissions:
   contents: read
@@ -22,7 +18,7 @@ jobs:
   stage1:
     outputs:
       stage2_required: ${{ steps.bronze_tick.outputs.stage2_required }}
-    if: github.repository == 'danny541690/C1-PAID-DOWNLOADER' && github.ref == 'refs/heads/main'
+    if: false && github.repository == 'danny541690/C1-PAID-DOWNLOADER' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 270
     steps:
