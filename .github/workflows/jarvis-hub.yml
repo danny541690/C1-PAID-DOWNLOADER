@@ -1,5 +1,5 @@
 name: JARVIS shared Hub
-run-name: JARVIS Hub | Investment V1 isolated catalogue
+run-name: JARVIS Hub | Investment V1 isolated readback
 on:
   workflow_dispatch:
 permissions:
@@ -23,10 +23,11 @@ jobs:
       - run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           python3 -B -m bronze_auto verify-release
+          export PYTHONPATH="$PWD:$PWD/vendor_daily"
           cd test1 && python3 -B run.py selftest
-      - name: Read Bronze and append isolated inventory evidence only
+      - name: Check existing evidence and reconcile one readback
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
-        run: python3 -B -m bronze_auto test1-inventory
+        run: python3 -B -m bronze_auto test1 repair --state "$RUNNER_TEMP" --recheck

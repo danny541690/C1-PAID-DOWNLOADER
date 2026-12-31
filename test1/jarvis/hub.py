@@ -144,6 +144,8 @@ def run(manifest,folder,state,mode='bootstrap',workers=2,day_filter=None,crash=F
                             stored=json.loads((prior/'intent.json').read_text(encoding='utf8'))
                             require({k:v['sha256'] for k,v in stored['files'].items()}=={k:v['sha256'] for k,v in j['files'].items()}
                                     and stored['day']==j['day'] and stored.get('expected')==j.get('expected'),'STORED_MANIFEST_DRIFT')
+                            require(all(stored['files'][k].get('drive_id')==j['files'][k].get('drive_id')
+                                        for k in stored['files']),'SOURCE_ID_REBIND_REQUIRED')
                             if old['event']=='CANDIDATE':
                                 require(digest(stored)==old['input_digest'] and digest(json.loads((prior/'receipt.json').read_text(encoding='utf8')))==old['receipt_digest'],'COMMITTED_ARTIFACT_CHANGED')
                                 rc=old['receipt']
@@ -180,8 +182,7 @@ def run(manifest,folder,state,mode='bootstrap',workers=2,day_filter=None,crash=F
                 append(db,events,'CANDIDATE',meta|{'receipt':rc,'receipt_digest':digest(rc)})
                 results.append(dict(day=j['day'],action='STAGED',candidate=dest.name,receipt=rc))
         # Replaceable views derived from the same immutable sequence, never a second master.
-        for file,kinds in [('master',None),('lane',{'INTENT','INTERRUPTED'}),('acceptance',{'CANDIDATE'}),('errors',{'HOLD','ERROR','INTERRUPTED'})]:
-            put(state/(file+'.json'),[e for e in events if kinds is None or e['event'] in kinds])
+        views(state,events)
         summary={'pair_scans':cache.scans,'production_commit':False,'research':'HOLD','run':runid,'mode':mode,'ledger_head':events[-1]['hash'] if events else None,
                  'results':sorted(results,key=lambda r:r['day'])}
         put(state/'latest.json',summary)
@@ -200,3 +201,8 @@ def verified_trace(candidate,key):
         require(digest(intent)==event['input_digest'],'MANIFEST_CHANGED')
         require(digest(recover(dest,intent))==event['receipt_digest'],'TRACE_RECEIPT_CHANGED')
         return trace(dest,key)
+
+
+def views(state,events):
+    for file,kinds in [('master',None),('lane',{'INTENT','INTERRUPTED','SCAN_INTENT','PROBE_INTENT'}),('acceptance',{'CANDIDATE','INDEX','PROBED'}),('errors',{'HOLD','ERROR','INTERRUPTED','QUARANTINE','PROBE_ERROR'})]:
+        put(state/(file+'.json'),[e for e in events if kinds is None or e['event'] in kinds])

@@ -259,9 +259,9 @@ def process(files: dict[str, str], day: str, out_dir: str, cache=None) -> dict:
         with localcontext() as ctx:
             ctx.prec = 40
             net = Decimal(values["X01"]) - Decimal(values["X02"])
-            volume = Decimal(values["P05"] or "0")
+            volume = Decimal(values["P05"]) if values["P05"] is not None else None
             ratio = None
-            if volume > 0:
+            if volume is not None and volume > 0:
                 ratio = format(net * 1000 / volume, ".12f")
                 ratio_rows += 1
                 joint += int(values["P04"] is not None)

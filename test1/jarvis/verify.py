@@ -57,8 +57,8 @@ def check(folder,day,inputs,expected=None):
                     with localcontext() as ctx:
                         ctx.prec=40
                         delta=Decimal(v['X01'])-Decimal(v['X02'])
-                        volume=Decimal(v['P05'] or '0')
-                        ratio=format(delta*1000/volume,'.12f') if volume>0 else None
+                        volume=Decimal(v['P05']) if v['P05'] is not None else None
+                        ratio=format(delta*1000/volume,'.12f') if volume is not None and volume>0 else None
                         require(row['shares_per_lot_assumed']==1000 and Decimal(row['net_lots'])==delta
                                 and row['net_volume_ratio']==ratio,'FORMULA_MISMATCH')
                         counts['net_rows']+=1

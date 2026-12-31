@@ -46,12 +46,23 @@ def main():
     trace = commands.add_parser('trace')
     trace.add_argument('--manifests', required=True)
     trace.add_argument('--id', required=True)
+    t = commands.add_parser('test1')
+    t.add_argument('mode',choices=('bootstrap','maintain','repair'))
+    t.add_argument('--state',required=True)
+    t.add_argument('--recheck', action='store_true')
+    t.add_argument('--workers',type=int,choices=range(1,5),default=4)
+    for name in ('index','sha256','root','cache','manifest','folder','day','previous','previous-sha'):
+        t.add_argument('--'+name)
     args = parser.parse_args()
     if args.command == 'verify-release':
         result = verify_release(args.manifest)
     elif args.command == 'tick':
         from .runtime import production_tick
         result = production_tick(json.loads(Path(args.config).read_text()), args.minutes, args.stage)
+    elif args.command == 'test1':
+        verify_release('bronze_auto/release.json')
+        from test1.integration import run
+        result = run(args)
     elif args.command == 'test1-inventory':
         verify_release('bronze_auto/release.json')
         from test1.catalog import inventory

@@ -5,3 +5,12 @@
 同日只取一組已凍結輸入。穩定任務鍵跨模式共用，換名不重算。上游有修訂須提交新的凍結清單。新故障每代含第一次最多三次，舊任務沿用原預算。內容問題先隔離。
 所有輸出皆為指定樣本的候選，單機單寫者。正式提交、跨機鎖、網路重抓、策略發布均留在既有 Hub 的授權邊界。
 本地 ledger.sqlite 只能放本機，不可多機同步使用。事件是唯一寫入依據，其他檔案為可再生視圖或不可變候選。保留原件、錯誤、未決事項與回復紀錄。
+
+Isolated InvestmentV1 adapter (2026-12-31)
+Use python -m bronze_auto test1 {bootstrap,maintain,repair} for private tests.
+One Test1 event log, immutable inputs, never feed local state to production.
+Probe entries never authorize conversion. Isolate missing identity, dates,
+units or PIT. The branch Hub can only reconcile the pinned private incident.
+No new cron or tick and no overwrite or alteration of QA007. New incidents
+are limited to three attempts, including the first. Review prior evidence
+before any new dispatch. Never treat a prior scan as content verification.

@@ -2,6 +2,7 @@
 from pathlib import Path
 import argparse,sys,json,datetime,os,tempfile,subprocess
 from concurrent.futures import ThreadPoolExecutor
+sys.path.insert(0,str(Path(__file__).resolve().parent.parent))
 from jarvis import hub
 from jarvis.verify import sha,require,trace,canonical
 from jarvis.plan import impact

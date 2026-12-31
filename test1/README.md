@@ -53,3 +53,13 @@ request 只產生帶日期的本地補件申請，sent 為 false。正式下載�
 每個候選資料夾含 intent.json、raw.jsonl、silver.jsonl、gold.jsonl、issues.jsonl 與 receipt.json。正式資料禁入。RAW 是所選來源與欄位的切片。Gold 只示範主力淨買張及占成交股數比率，每張 1,000 股是假設，非全商品規則。輸出覆蓋率未知，沒有有效期主檔與發布時間證據，不能用於正式回測。
 
 本地 ledger.sqlite 生成 master、lane、acceptance 與 errors 四份 JSON 視圖。errors 只列執行問題，欄位缺值另見候選 issues。測試自同一任務鍵與輸入修訂累計未成功的嘗試，超過三次暫緩。正式擴充須接入既有恢復代次、跨機租約、版本核對、帳務提交與共享狀態，不能重開本機帳規避。檔案讀取異常須由 Hub 判別是否退避。未實作自動排程、完整八源下載、正式四層發布、全 740 公式或自動交易。
+
+### InvestmentV1 隔離接入
+在既有 worker 根目錄以 PYTHONPATH=vendor_daily 使用 python -m bronze_auto test1。
+三模式為 bootstrap、maintain、repair。以 --state 指向同一本地私有帳。
+--manifest 和 --folder 給兩市場凍結日切片。repair 需 --day。
+--index、--sha256、--root 給已獨立讀回的清冊與固定根，並可指定
+--previous、--previous-sha 以比較先前分區。--cache 只解讀本地按雜湊保存的原件。
+不啟動生產工作，沒有憑證也能使用本機功能。未證資料留待辦。
+R5.2 原生鍵檢查、雙向血緣、日期與單位限制分開保存。
+本分支的 Hub 僅可對已凍結的單筆異常作一次讀回，不執行全量重掃或正式寫入。
