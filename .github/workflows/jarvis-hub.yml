@@ -1,5 +1,5 @@
 name: JARVIS shared Hub
-run-name: JARVIS Hub | Bronze Auto R5.2
+run-name: JARVIS Hub | R5.2 + Investment V1.1
 on:
   push:
     branches: [main]
@@ -14,12 +14,14 @@ concurrency:
   group: fd-bronze-qa-007
   cancel-in-progress: false
 env:
-  BRONZE_WORKER_SHA: '68a969c2705e569376834e5cb6cd9926e742e8a5'
+  BRONZE_WORKER_SHA: 'aab2998254263876e908b9d470ee6c39036f339e'
   BRONZE_MAIN_PARENT: '42da73d45f8de997aee946d439da17e588ba2be0' # deployment provenance only
   PYTHONDONTWRITEBYTECODE: '1'
   PYTHONPATH: vendor_daily
 jobs:
   stage1:
+    outputs:
+      stage2_required: ${{ steps.bronze_tick.outputs.stage2_required }}
     if: github.repository == 'danny541690/C1-PAID-DOWNLOADER' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 270
@@ -38,6 +40,7 @@ jobs:
           unset GH_TOKEN
           python3 -B -m bronze_auto verify-release --manifest bronze_auto/release.json
       - name: Resume from durable receipts, stage 1
+        id: bronze_tick
         env:
           GH_TOKEN: ${{ github.token }}
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
@@ -60,7 +63,7 @@ jobs:
           python3 -B -m bronze_auto --config bronze_auto/config.json tick --minutes 240 --stage 1
   stage2:
     needs: stage1
-    if: needs.stage1.result == 'success'
+    if: needs.stage1.result == 'success' && github.event_name != 'push' && needs.stage1.outputs.stage2_required != 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 270
     steps:
@@ -98,3 +101,29 @@ jobs:
           unset GH_TOKEN
           python3 -B -m bronze_auto verify-release --manifest bronze_auto/release.json
           python3 -B -m bronze_auto --config bronze_auto/config.json tick --minutes 240 --stage 2
+
+  investment:
+    needs: [stage1, stage2]
+    if: >-
+      always() && !cancelled() && github.ref == 'refs/heads/main' &&
+      github.event_name != 'push' && needs.stage1.result == 'success' &&
+      (needs.stage2.result == 'success' || needs.stage2.result == 'skipped')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.BRONZE_WORKER_SHA }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Verify immutable Investment V1 runtime
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$BRONZE_WORKER_SHA"
+          python3 -B -m bronze_auto verify-release
+      - name: Continue frozen Bronze inventory in private candidate partitions
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+        run: python3 -B -m bronze_auto investment continue --seconds 480 --workers 3
