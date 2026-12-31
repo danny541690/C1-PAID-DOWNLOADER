@@ -69,3 +69,9 @@ R5.2 (2026-12-18)
   Store the TWSE lending total separately, including its nonadditive limits.
 - Work-window metrics are operational. Use the journal chain for resumption,
   never a delayed view. Preserve V/E >=99% only for a proven population.
+
+InvestmentV1 Test1 isolation: test1-inventory is a manual read-only Bronze
+catalog call on the isolated branch only. No tick, production commit, repair
+download, schedule or change to the QA007 journal. Only immutable private
+Test1 evidence in its registered history directory. Unknown populations and
+critical exceptions block release. Preserve previous attempts across retries.

@@ -1,0 +1,32 @@
+name: JARVIS shared Hub
+run-name: JARVIS Hub | Investment V1 isolated catalogue
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+# This reader has no QA007 writer. Never replace a pending production tick.
+concurrency:
+  group: investment-test1-catalogue-read
+  cancel-in-progress: false
+jobs:
+  catalogue:
+    if: github.repository == 'danny541690/C1-PAID-DOWNLOADER' && github.ref == 'refs/heads/codex/investment-v1-test1' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    env:
+      PYTHONPATH: vendor_daily
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -B -m bronze_auto verify-release
+          cd test1 && python3 -B run.py selftest
+      - name: Read Bronze and append isolated inventory evidence only
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+        run: python3 -B -m bronze_auto test1-inventory

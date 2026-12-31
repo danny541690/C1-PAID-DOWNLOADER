@@ -1,0 +1,8 @@
+*.sqlite*
+*.private.json
+*.jsonl
+*.csv
+*.xlsx
+__pycache__/
+private_*/
+.env*

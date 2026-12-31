@@ -42,6 +42,7 @@ def main():
     tick.add_argument('--minutes', type=int, default=240)
     tick.add_argument('--stage', type=int, default=1)
     commands.add_parser('catalog')
+    commands.add_parser('test1-inventory')
     trace = commands.add_parser('trace')
     trace.add_argument('--manifests', required=True)
     trace.add_argument('--id', required=True)
@@ -51,6 +52,10 @@ def main():
     elif args.command == 'tick':
         from .runtime import production_tick
         result = production_tick(json.loads(Path(args.config).read_text()), args.minutes, args.stage)
+    elif args.command == 'test1-inventory':
+        verify_release('bronze_auto/release.json')
+        from test1.catalog import inventory
+        result = inventory()
     elif args.command == 'catalog':
         from .runtime import existing_drive
         existing_drive()  # Load the existing module; no OAuth/network request.

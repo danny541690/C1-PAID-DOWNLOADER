@@ -1,0 +1,19 @@
+{
+  "project": "J099-CONVERT-T1",
+  "release": "Test1.0",
+  "scope": "offline_cut",
+  "day": "20261215",
+  "workers": 2,
+  "max_workers": 4,
+  "attempts_per_incident": 3,
+  "official_publish": false,
+  "hold_pit": true,
+  "daily_active": false,
+  "shared_entry": "00_START_HERE.md",
+  "output_layers": [
+    "raw",
+    "silver",
+    "gold",
+    "issues"
+  ]
+}
