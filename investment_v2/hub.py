@@ -6,7 +6,7 @@ from collections import Counter,defaultdict
 from zoneinfo import ZoneInfo
 from bronze_auto.journal import digest,canonical,MissingObject
 from bronze_auto.policy import can_attempt,open_recovery
-from . import engine,history,publish
+from . import engine,history,publish,correction,native_check
 from .startup import start,probe,POLICY
 from .ledger import pack,checked,reserve,put,summary,require,stamp
 
@@ -68,7 +68,7 @@ def repair(ctx,b,keys):
             last=r.get('error',{}).get('revision')
             if r.get('bronze'):
                 # Do not spend a network attempt for an unbound formula.
-                if last and last!=b.rev and r.get('convert_count',1)<3:
+                if last and last!=b.rev and r.get('convert_count',1)<3 and (r['status']!='PARTIAL_CANDIDATE' or r.get('validation',{}).get('rule')!=engine.pipeline.RULE):
                     r['convert_count']=r.get('convert_count',1)+1
                     r['status']='BRONZE'
             elif can_attempt(attempt,'download'):
@@ -139,13 +139,37 @@ def execute(ctx,b,mode,workers,now,deadline):
                 {('TWSE','prices_indices'),('TPEx','prices'),('FinMind_Backer','TaiwanStockPrice')}]
             require(len(tasks)==3 and s.get('pilot',{}).get('status')=='ACCEPTED','SAMPLE_SCOPE')
         keys=engine.freeze(ctx,b,tasks,unknown)
+        for key in list(keys):
+            keys.extend(k for k in s['jobs'][key].get('children',[]) if k not in keys)
+        s['frozen']=sorted(keys)
         prices=scope(s,keys)
         if mode in ('incremental','sample','full','repair','tick'):
             repair(ctx,b,keys)
             until=deadline-120 if mode in ('full','sample') else deadline
             result['daily']=engine.daily(ctx,b,keys,workers,until,limit=3 if mode=='sample' else None)
         if mode in ('sample','verify','publish','full') and time.monotonic()<deadline:
-            result['official']=publish.run(ctx,b,prices,deadline,release=mode in ('publish','full'))
+            release=mode in ('publish','full')
+            if mode in ('full','sample'):
+                result['repaired']=correction.reconcile(ctx,b,keys,deadline)
+            result['official']=publish.run(ctx,b,prices,deadline,release=release)
+            others=[k for k in keys if k not in prices and s['jobs'][k]['provider'] not in engine.FM
+                    and s['jobs'][k]['dataset']!='publication_catalog']
+            if others and time.monotonic()<deadline:
+                result['native']=native_check.run(ctx,b,others,deadline,release=release)
+            if mode in ('full','sample'):
+                fixed=correction.reconcile(ctx,b,keys,deadline)
+                result['repaired']+=fixed
+                if set(fixed)&set(prices):
+                    result['official']=publish.run(ctx,b,prices,deadline,release=release)
+                if set(fixed)&set(others):
+                    result['native']=native_check.run(ctx,b,others,deadline,release=release)
+                for k in result['repaired']:
+                    if k not in s.get('publish_errors',{}) and any(k in v['verified'] for v in s.get('publish_checks',{}).values()):
+                        for row in s['revisions'][k].values():
+                            if row['status']=='REVALIDATE' and row.get('replacement')==s['jobs'][k]['raw_ref']:
+                                row.update(status='VERIFIED',verified_run=b.run)
+                                b.log('CLOSED_CORRECTION',key=k,evidence=row)
+
     if mode in ('history','full','sample') and time.monotonic()<deadline:
         result['history']=history.run(ctx,b,workers,deadline,limit=811 if mode=='sample' and
                                       s['cursor']==0 else 0 if mode=='sample' else None)
@@ -168,7 +192,7 @@ def main():
               'official',view.get('info',{}).get('official',{}).get('status','NOT_RELEASED'))
         if mode=='pilot' and view['pilot']['status']!='ACCEPTED':
             raise SystemExit(2)
-        if mode in ('publish','full') and view.get('info',{}).get('official',{}).get('status')!='COMMITTED':
+        if mode in ('publish','full') and (view.get('info',{}).get('official',{}).get('status')!='COMMITTED' or view.get('info',{}).get('native',{}).get('status')!='COMMITTED'):
             raise SystemExit(2)
     except Exception as exc:
         print('HUB HOLD',step,type(exc).__name__)

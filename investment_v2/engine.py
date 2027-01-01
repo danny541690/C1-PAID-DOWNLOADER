@@ -134,6 +134,9 @@ def install(b,k,ref,resp,readback):
     module=finmind if t['provider'] in FM else official
     result=module.verify(t,resp,readback)
     require(result['status']=='ACCEPTED' and result['row_count']>0,'RECHECK_REJECTED')
+    if r.get('raw_ref',{}).get('sha256')!=ref['sha256']:
+        for field in ('partition','validation','audit_retry'):
+            r.pop(field,None)
     r.update(status='BRONZE',raw_ref=ref,period=result['period'],bronze=result,
              revision=r['revision']+1,replay=None,observed_at=resp.get('observed_at'))
     r.pop('error',None)
@@ -213,6 +216,8 @@ def choose(s,keys,width,stops,now):
     buckets=defaultdict(list)
     for k in keys:
         r=s['jobs'][k]
+        if k in s.get('native_pending',{}) or k in s.get('uncertain',{}):
+            continue
         if r['status'] not in READY or r.get('after',0)>now:
             continue
         p=r['provider']
@@ -273,11 +278,12 @@ def daily(ctx,b,keys,workers,deadline,client=None,limit=None,account=finmind.acc
                             continue
                         b.commit('USAGE_INTENT',role=p)
                         usage=account(p)
-                        balance[p]=max(0,(usage.get('remaining') or 0)-1)
-                        if usage['state']!='OK' or balance[p]<=0:
+                        remaining=max(0,(usage.get('remaining') or 0)-1)
+                        if usage['state']!='OK' or remaining<=0:
                             stops.add(acct if usage['state']=='QUOTA' else p)
                             error(b,k,'ACCOUNT',usage['reason'],'L3','DEFERRED')
                             continue
+                        balance[p]=remaining
                     if min(balance.values(),default=0)<=0:
                         stops.add(acct)
                         continue
@@ -306,6 +312,8 @@ def daily(ctx,b,keys,workers,deadline,client=None,limit=None,account=finmind.acc
             status=info['status']
             if status=='DISCOVERY':
                 children=[register(s,ctx.cp,t2) for t2 in info['children']]
+                s['frozen']=sorted(set(s['frozen'])|set(children))
+                s['basis']=digest(canonical([s['frozen'],s.get('unknown',[])]))
                 r.update(status='DISCOVERED',children=children,catalog=info['meta'])
                 keys.extend(x for x in children if x not in keys)
                 b.log('DISCOVERY',key=k,children=children,sha256=digest(resp['body']))

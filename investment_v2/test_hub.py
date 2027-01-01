@@ -105,3 +105,20 @@ class Flow(unittest.TestCase):
         v=hub.execute(self.ctx,self.b,'tick',4,self.now,self.end)
         self.assertEqual(v['execution'],'IDLE')
         self.assertFalse(self.ctx.ledger.children())
+    def test_official_revision_does_not_rewrite(self):
+        from . import correction,publish
+        t,r,_=sample('TWSE')
+        key,=engine.freeze(self.ctx,self.b,[t],[])
+        engine.daily(self.ctx,self.b,[key],1,self.end,SimpleNamespace(request=self.get))
+        prior=self.b.state['jobs'][key]['raw_ref']
+        newer=dict(r,body=r['body'].replace(b'1,230',b'1,240'))
+        with patch.object(engine.HttpClient,'request',return_value=newer):
+            self.assertEqual(publish.run(self.ctx,self.b,[key],self.end)['status'],'HOLD')
+            self.assertEqual(correction.reconcile(self.ctx,self.b,[key],self.end),[key])
+            self.assertEqual(publish.run(self.ctx,self.b,[key],self.end)['status'],'VERIFIED')
+            after=self.b.state['jobs'][key]['raw_ref']
+            self.assertNotEqual(after['id'],prior['id'])
+            self.assertEqual(self.ctx.read(prior),r['body'])
+            self.assertEqual(self.ctx.read(after),newer['body'])
+            self.assertEqual(correction.reconcile(self.ctx,self.b,[key],self.end),[])
+            self.assertEqual(self.b.state['attempts'][key]['lifetime_repair'],1)

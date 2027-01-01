@@ -9,6 +9,8 @@ Keep the provider, object and revision in lineage even for identical content.
 from __future__ import annotations
 
 import csv
+import calendar
+import html
 import gzip
 import hashlib
 import io
@@ -169,6 +171,7 @@ class Candidates:
     def __init__(self, item):
         self.provider = item["provider"]
         self.hint = item.get("dataset_hint")
+        self.source_name = item.get("name", "")
         self.expected_day = _day(str(item["expected_day"])) if item.get("expected_day") else None
         self.expected_prefix = ""
         path = item.get("path")
@@ -368,9 +371,29 @@ class Candidates:
         # adjustment, currency, exchange, or an official missing observation.
         prices = {"open", "max", "min", "close", "Trading_Volume"}
         limits = {"reference_price", "limit_up", "limit_down"}
+        # Preserve native measures where currency, scale, exchange or shares/lot
+        # are unproven. Do not turn a vendor projection into an official fact.
+        vendor_fields = {
+            "TaiwanStockMarketValue": (("market_value","NATIVE_AMOUNT"),),
+            "TaiwanStockPER": (("PER","NATIVE_MULTIPLE"),("PBR","NATIVE_MULTIPLE"),
+                               ("dividend_yield","NATIVE_YIELD")),
+            "TaiwanStockShareholding": (("ForeignInvestmentShares","SHARE"),
+                                        ("NumberOfSharesIssued","SHARE")),
+            "TaiwanStockDayTrading": (("Volume","NATIVE_VOLUME"),("BuyAmount","NATIVE_AMOUNT"),
+                                      ("SellAmount","NATIVE_AMOUNT")),
+            "TaiwanStockMarginPurchaseShortSale": (("MarginPurchaseTodayBalance","NATIVE_BALANCE"),
+                                                    ("ShortSaleTodayBalance","NATIVE_BALANCE")),
+        }
         if prices <= data[0].keys() and self.hint == "TaiwanStockPrice":
             category = "PRICE"
             self.notes.add("FINMIND_PRICE_ADJUSTMENT_UNPROVEN")
+        elif (self.hint == "TaiwanStockPriceAdj" and prices <= data[0].keys()
+              and self.source_name.startswith(("TaiwanStockPriceAdj__", "TaiwanStockPriceAdj-"))):
+            category = "ADJ"
+            self.notes.add("VENDOR_ADJUSTED_LABEL_NOT_PIT_OR_OFFICIAL")
+        elif self.hint in vendor_fields:
+            category = "VENDOR_NATIVE"
+            self.notes.add("VENDOR_NATIVE_SCALE_NOT_CROSS_SOURCE_NORMALIZED")
         elif limits <= data[0].keys() and self.hint == "TaiwanStockPriceLimit":
             category = "LIMIT"
         else:
@@ -388,6 +411,11 @@ class Candidates:
             key = "FM:" + symbol
             require((key, day) not in seen, "DUPLICATE_VENDOR_KEY")
             seen.add((key, day))
+            if category == "VENDOR_NATIVE":
+                for field, unit in vendor_fields[self.hint]:
+                    amount = _number(row[field], integer=unit in ("NATIVE_VOLUME","SHARE","NATIVE_BALANCE"))
+                    self.emit(key, day, format(amount,"f"), unit, "FM_" + field, n)
+                continue
             if category == "LIMIT":
                 ref, up, down = [_number(row[k]) for k in ("reference_price", "limit_up", "limit_down")]
                 if not up and not down:
@@ -398,18 +426,52 @@ class Candidates:
             else:
                 op, high, low, close = [_number(row[k]) for k in ("open", "max", "min", "close")]
                 volume = _count(row["Trading_Volume"])
-                self.emit(key, day, volume, "NATIVE_VOLUME", "FM_VOLUME", n)
+                prefix = "FM_ADJ_" if category == "ADJ" else "FM_"
+                self.emit(key, day, volume, "NATIVE_VOLUME", prefix + "VOLUME", n)
                 if not any((op, high, low, close)):
                     self.missing_close += 1
                     continue
-                require(0 < low <= op <= high and low <= close <= high, "VENDOR_OHLC")
+                if not (0 < low <= op <= high and low <= close <= high):
+                    # Do not publish suspect prices. Retain the independent
+                    # volume and the exact native row address for repair.
+                    self.notes.add(f"VENDOR_OHLC_HELD_ROW_{n}")
+                    continue
                 fields = (("OPEN", op), ("HIGH", high), ("LOW", low), ("CLOSE", close))
             for label, value in fields:
-                self.emit(key, day, format(value, "f"), "NATIVE", "FM_" + label, n)
+                label_prefix = "FM_ADJ_" if category == "ADJ" else "FM_"
+                self.emit(key, day, format(value, "f"), "NATIVE", label_prefix + label, n)
 
     def futures(self, text):
         stream = csv.reader(io.StringIO(text, newline=""), strict=True)
         header = [x.strip() for x in next(stream)]
+        option = ("交易日期,契約,到期月份(週別),履約價,買賣權,開盤價,最高價,最低價,收盤價,成交量,"
+                  "結算價,未沖銷契約數,最後最佳買價,最後最佳賣價,歷史最高價,歷史最低價,"
+                  "是否因訊息面暫停交易,交易時段,漲跌價,漲跌%,契約到期日").split(",")
+        if header in (option, option + [""]):
+            require(self.hint != "fut", "TAIFEX_KIND_MISMATCH")
+            self.notes.add("OPTIONS_VOLUME_ONLY")
+            if header != option:
+                self.notes.add("OPTION_TRAILING_HEADER_CELL")
+            for values in stream:
+                if not any(values):
+                    continue
+                require(len(values) == len(option), "OPTION_WIDTH")
+                day = _day(values[0].strip())
+                contract, expiry, strike, side = (v.strip() for v in values[1:5])
+                session, maturity = values[17].strip(), _day(values[20].strip())
+                require(re.fullmatch(r"[A-Z0-9]+", contract)
+                        and re.fullmatch(r"[0-9]{4}(?:0[1-9]|1[0-2])(?:[WF][1-5])?", expiry)
+                        and maturity[:6] == expiry[:6] and maturity >= day
+                        and side in ("買權","賣權") and session in ("一般","盤後"), "OPTION_IDENTITY")
+                price = _number(strike)
+                require(price > 0, "OPTION_STRIKE")
+                normalized = format(price,"f")
+                if "." in normalized:
+                    normalized = normalized.rstrip("0").rstrip(".")
+                key = f"TAIFEX:OPT:{contract}:{expiry}:{normalized}:{side}:{session}"
+                self.rows += 1
+                self.emit(key, day, _count(values[9]), "CONTRACT", "OPTIONS_VOLUME", stream.line_num)
+            return
         if header == ["日期", "賣權成交量", "買權成交量", "買賣權成交量比率%",
                       "賣權未平倉量", "買權未平倉量", "買賣權未平倉量比率%"]:
             for values in stream:
@@ -459,6 +521,50 @@ class Candidates:
             key = f"TAIFEX:{contract}:{expiry}:{session}"
             self.emit(key, _day(stamp), _count(volume), "CONTRACT", "FUTURES_VOLUME", stream.line_num)
 
+    def mops_monthly(self, text, receipt):
+        # A calendar month-end is a period identifier only. The displayed
+        # print date is not the date on which the figures were first available.
+        def clean(raw):
+            return re.sub(r"\s", "", html.unescape(re.sub("<[^>]*>", " ", raw)))
+        plain = clean(text)
+        month = receipt["observation_month"]
+        year, num = map(int, month.split("-"))
+        title = re.match(rf"(上市|上櫃)公司{year-1911}年0?{num}月份\(累計與當月\)營業收入統計表", plain)
+        require(title and text.strip().lower().endswith("</html>")
+                and receipt["printed_date"][:7] > month, "MOPS_TITLE_OR_ISSUE")
+        board = {"上市":"sii","上櫃":"otc"}[title[1]]
+        require(self.hint in (board, "archive_pending", "unclassified", None), "MOPS_MARKET")
+        totals = re.findall(r"全部(國內|國外)(上市|上櫃)公司合計", plain)
+        require(len(totals) == 1 and totals[0][1] == title[1], "MOPS_PARTITION_UNPROVEN")
+        partition = totals[0][0]
+        required = ("公司代號公司名稱當月營收上月營收去年當月營收上月比較增減(%)"
+                    "去年同月增減(%)當月累計營收去年累計營收前期比較增減(%)")
+        require(required in plain, "MOPS_HEADERS")
+        end = date(year,num,calendar.monthrange(year,num)[1]).strftime("%Y%m%d")
+        data = []
+        grand = None
+        for position, row in enumerate(re.findall(r"<tr\b[^>]*>(.*?)</tr>",text,re.S|re.I),1):
+            cells = [clean(v) for v in re.findall(r"<td\b[^>]*>(.*?)</td>",row,re.S|re.I)]
+            if "全部"+partition+title[1]+"公司合計" in clean(row):
+                require(grand is None and len(cells) in (8,9), "MOPS_GRAND_TOTAL")
+                grand = [_count(cells[i],signed=True) for i in (0,1,2,5,6)]
+                continue
+            if not cells or "<th" in row.lower():
+                continue
+            require(len(cells) == 11 and re.fullmatch("[0-9]{4,6}",cells[0])
+                    and cells[1] and grand is None, "MOPS_ISSUER")
+            values = [_count(cells[i],signed=True) for i in (2,3,4,7,8)]
+            data.append((position,cells[0],values))
+        require(data and grand == [sum(row[2][i] for row in data) for i in range(5)],
+                "MOPS_AMOUNT_RECONCILIATION")
+        self.notes.update(("MOPS_MONTH_END_NOT_PUBLICATION", "MOPS_PRINTED_"+receipt["printed_date"],
+                           "MOPS_PARTITION_"+partition))
+        for position, symbol, values in data:
+            self.rows += 1
+            key = f"MOPS:{board}:{partition}:{symbol}"
+            for value, metric in ((values[0],"MONTH_REVENUE"),(values[3],"YTD_REVENUE")):
+                self.emit(key,end,value,"TWD_1000",metric,position)
+
     def read(self, data):
         require(not data.startswith((b"PK", b"\x1f\x8b")), "NESTED_ARCHIVE")
         try:
@@ -488,8 +594,9 @@ class Candidates:
                 from jarvis import profiles
             if self.provider == "MOPS":
                 if "營業收入統計表" in text:
-                    profiles.mops(data)
-                self.unmapped.add("MOPS_PARTITION_UNPROVEN")
+                    self.mops_monthly(text, profiles.mops(data))
+                else:
+                    self.unmapped.add("MOPS_PARTITION_UNPROVEN")
             else:
                 self.rows += profiles.ndc(data)["cells"]
                 self.unmapped.add("NDC_UNIT_OR_PUBLICATION_UNPROVEN")

@@ -80,22 +80,24 @@ def _recover(b, key):
     return True
 
 
-def _fetch(b, key, task, deadline):
+def _fetch(b, key, task, deadline, *, population_fn=_population, extension='.json'):
+    method = task["request"]["method"]
     if not _recover(b, key):
         return False
     if key in b.state["publish_references"]:
         return True
     attempt = b.state["publish_attempts"].setdefault(key, {"count": 0})
     if attempt.get("terminal") or attempt["count"] >= 3 or attempt.get("after", 0) > time.time():
-        return _fail(b, key, "GET", attempt.get("terminal") or
+        return _fail(b, key, method, attempt.get("terminal") or
                      ("REFERENCE_EXHAUSTED" if attempt["count"] >= 3 else "REFERENCE_BACKOFF"))
     from .engine import quota
     if not quota(b.state, task["provider"]):
-        return _fail(b, key, "GET", "REFERENCE_SHARED_QUOTA", "L1")
+        return _fail(b, key, method, "REFERENCE_SHARED_QUOTA", "L1")
     if attempt.get("inflight"):
         b.log("REFERENCE_INTERRUPTED", key=key, attempt=attempt["count"], level="L1")
     attempt.update(count=attempt["count"] + 1, inflight=True, at=stamp())
-    b.commit("REFERENCE_GET_INTENT", key=key, attempt=attempt["count"], url=task["request_url"])
+    b.commit("REFERENCE_" + method + "_INTENT", key=key, attempt=attempt["count"],
+             url=task["request_url"], request_hash=_hash(task["request"]))
     try:
         left = deadline - time.monotonic()
         require(left > 0, "DEADLINE")
@@ -114,7 +116,7 @@ def _fetch(b, key, task, deadline):
             retry = str(reply.get("headers", {}).get("retry-after", ""))
             wait = max(wait, int(retry) if retry.isdigit() and len(retry) < 10 else 900)
         attempt.update(inflight=False, after=time.time() + wait)
-        return _fail(b, key, "GET", reason, "L1" if transient else "L3")
+        return _fail(b, key, method, reason, "L1" if transient else "L3")
     attempt["inflight"] = False
     try:
         # This flag is set only on the just-completed, separate reference request.
@@ -122,11 +124,11 @@ def _fetch(b, key, task, deadline):
         info["independent_fetch"] = True
         body = reply["body"]
         require(isinstance(body, bytes), "REFERENCE_BODY")
-        population = _population(task, dict(info, body=body))
+        population = population_fn(task, dict(info, body=body))
     except Exception as exc:
         attempt["terminal"] = _error(exc)
         return _fail(b, key, "POPULATION", attempt["terminal"])
-    ref = reserve(b.store, "IV2-REF-" + key + "-" + str(attempt["count"]) + ".json", body)
+    ref = reserve(b.store, "IV2-REF-" + key + "-" + str(attempt["count"]) + extension, body)
     entry = dict(ref=ref, info=info, population=population, attempt=attempt["count"],
                  request_run=b.run, request_revision=b.rev)
     b.state["publish_pending"][key] = entry
@@ -167,14 +169,14 @@ def _compare(ctx, b, key, item):
                 partition_sha256=audit["payload_sha256"])
 
 
-def _release(ctx, b, version, manifest):
+def _release(ctx, b, version, manifest, *, prefix="IV2-OHLCV-"):
     pending = b.state["publish_pending"]
     slot = "manifest:" + version
     body = pack(manifest)
     committed = b.state["releases"].get(version)
     ref = committed or pending.get(slot)
     if not ref:
-        ref = reserve(ctx.release, "IV2-OHLCV-" + version + ".json.gz", body)
+        ref = reserve(ctx.release, prefix + version + ".json.gz", body)
         pending[slot] = ref
         b.commit("RELEASE_INTENT", version=version, manifest=ref)
         try:
