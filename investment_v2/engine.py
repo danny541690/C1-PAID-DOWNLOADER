@@ -55,6 +55,8 @@ def freeze(ctx,b,tasks,unknown):
     ids=list(dict.fromkeys(register(s,ctx.cp,t) for t in tasks))
     s['unknown']=unknown
     # Keep a closed-world dispatch list; discovery is linked as a new child.
+    for k in list(ids):
+        ids.extend(x for x in s['jobs'][k].get('children',[]) if x not in ids)
     s['frozen']=sorted(ids)
     s['basis']=digest(canonical([s['frozen'],unknown]))
     s['targets']={p:sum(1 for k in ids if s['jobs'][k]['provider']==p) for p in POLICY['sources']}
@@ -177,7 +179,7 @@ def apply(ctx,b,k,item,data):
         receipt=pipeline.audit(doc['group'],doc['saved'],[readback])
         r.update(partition=item['ref'],validation=receipt,status=receipt['status'])
         if receipt['status']!='CANDIDATE':
-            error(b,k,'LAYERS','PARTIAL_OR_ISOLATED','L2',receipt['status'],issues=doc['saved']['issues'][:12])
+            error(b,k,'LAYERS','PARTIAL_OR_ISOLATED','L2',receipt['status'],issues=doc['saved']['issues'][:12],notes=doc['saved']['notes'][:12],partition=item['ref'])
         else:
             r.pop('error',None)
         b.log('PARTITION_AUDIT',key=k,ref=item['ref'],result=receipt)
@@ -277,7 +279,10 @@ def daily(ctx,b,keys,workers,deadline,client=None,limit=None,account=finmind.acc
                             stops.add(acct)
                             continue
                         b.commit('USAGE_INTENT',role=p)
-                        usage=account(p)
+                        try:
+                            usage=account(p)
+                        except Exception:
+                            usage=dict(state='UNKNOWN',reason='USAGE_UNPROVEN')
                         remaining=max(0,(usage.get('remaining') or 0)-1)
                         if usage['state']!='OK' or remaining<=0:
                             stops.add(acct if usage['state']=='QUOTA' else p)
@@ -315,6 +320,7 @@ def daily(ctx,b,keys,workers,deadline,client=None,limit=None,account=finmind.acc
                 s['frozen']=sorted(set(s['frozen'])|set(children))
                 s['basis']=digest(canonical([s['frozen'],s.get('unknown',[])]))
                 r.update(status='DISCOVERED',children=children,catalog=info['meta'])
+                r.pop('error',None)
                 keys.extend(x for x in children if x not in keys)
                 b.log('DISCOVERY',key=k,children=children,sha256=digest(resp['body']))
                 continue

@@ -227,7 +227,8 @@ def run(ctx, b, keys, deadline, release=False):
     frozen = _hash({k: [v["raw"], v["partition"]] for k, v in inputs.items()})
     b.commit("PUBLICATION_SCOPE", scope=scope, keys=keys, input_sha256=frozen, release=release is True)
     expired = False
-    for key, item in inputs.items():
+    for key in sorted(inputs, key=lambda k: k in b.state["publish_references"]):
+        item=inputs[key]
         if time.monotonic() >= deadline:
             expired = True
             break

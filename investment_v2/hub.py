@@ -2,7 +2,7 @@
 import os
 import time
 import datetime as dt
-from collections import Counter,defaultdict
+from collections import defaultdict
 from zoneinfo import ZoneInfo
 from bronze_auto.journal import digest,canonical,MissingObject
 from bronze_auto.policy import can_attempt,open_recovery
@@ -10,7 +10,7 @@ from . import engine,history,publish,correction,native_check
 from .startup import start,probe,POLICY
 from .ledger import pack,checked,reserve,put,summary,require,stamp
 
-MODES=('pilot','sample','plan','incremental','repair','history','verify','publish','full','enable','disable','tick')
+MODES=('pilot','sample','plan','catchup','incremental','repair','history','verify','publish','full','enable','disable','tick')
 
 def quality(expected,matched,*,critical=0):
     """Only for a frozen historical population. Never a release decision."""
@@ -81,6 +81,7 @@ def finish(ctx,b,mode,runinfo):
     s=b.state
     view=summary(s)
     view['run']=b.run
+    view['history_lanes']=s.get('history_lanes',{})
     view['rev']=b.rev
     view['mode']=mode
     view['info']=runinfo
@@ -105,6 +106,32 @@ def finish(ctx,b,mode,runinfo):
             latest=actual
         view['continuous_from_incremental_start'][key]=latest
     view['completeness']=quality(None,None)
+    view['revisions']=s.get('revisions',{})
+    view['by_dataset']={}
+    for k in s.get('frozen',[]):
+        row=s['jobs'][k]
+        target=view['by_dataset'].setdefault(row['provider']+'/'+row['dataset'],
+                                             dict(planned=0,readback=0,requested=[],actual=[],hold=[]))
+        target['planned']+=1
+        target['requested'].append(row['requested'])
+        if row.get('bronze'):
+            target['readback']+=1
+            target['actual'].append(row.get('period'))
+        if row.get('error') or k in s.get('publish_errors',{}):
+            target['hold'].append(dict(key=k,period=row['requested'],stage=row['status']))
+    view['scope_quality']={}
+    for scope_id,outcome in s.get('publish_checks',{}).items():
+        counts=outcome.get('counts',{})
+        if counts and len(counts)==len(outcome['required']):
+            for unit in {i['unit'] for i in counts.values()}:
+                parts=[c for c in counts.values() if c['unit']==unit]
+                view['scope_quality'][scope_id+'/'+unit]=quality(
+                    sum(c['expected'] for c in parts),sum(c['verified'] for c in parts),
+                    critical=sum(not c['accepted'] for c in parts))
+        elif outcome.get('complete') and outcome.get('rows'):
+            view['scope_quality'][scope_id+'/OHLCV']=quality(outcome['rows'],outcome['rows'])
+        else:
+            view['scope_quality'][scope_id]=quality(None,None)
     view['execution']='PARTIAL' if (s.get('unknown') or view['open_errors'] or
         view['history_issues'] or s.get('cursor',0)<205857 or any(not r.get('bronze')
         and r.get('status')!='DISCOVERED' for r in s['jobs'].values())) else 'PROCESSED'
@@ -115,9 +142,24 @@ def finish(ctx,b,mode,runinfo):
     put(ctx.audit,ref,payload)
     s['report']=s.pop('report_pending')
     s['last_run']=runinfo
-    s['next_check']=time.time()+900
+    s['next_check']=time.time()+60
     b.commit('CLOSED',report=ref,research='HOLD',execution=view['execution'])
     return view
+
+def due(s,keys,now):
+    for k in keys:
+        job=s['jobs'].get(k)
+        if not job or job['status']=='BRONZE':
+            return True
+        if job['status'] in engine.READY and job.get('after',0)<=now:
+            if job.get('replay') or can_attempt(s['attempts'][k],'download'):
+                return True
+        if job.get('bronze') and job['provider'] not in engine.FM:
+            rec=s.get('publish_attempts',{}).get(k,{})
+            if (k not in s.get('publish_references',{}) and not rec.get('terminal')
+                    and rec.get('count',0)<3 and rec.get('after',0)<=now):
+                return True
+    return False
 
 def execute(ctx,b,mode,workers,now,deadline):
     s=b.state
@@ -125,6 +167,12 @@ def execute(ctx,b,mode,workers,now,deadline):
         return {'pilot':probe(ctx,b)}
     if mode=='tick' and (not s['control']['auto'] or time.time()<s.get('next_check',0)):
         return {'execution':'IDLE'}
+    cached=None
+    if mode=='tick' and not any(s.get(f) for f in ('pending','native_pending','uncertain','report_pending','publish_pending')):
+        cached=engine.planner(ctx,now)
+        active=[engine.task_identity(t) for t in cached[0]]
+        if not due(s,active,time.time()):
+            return {'execution':'IDLE'}
     recover(ctx,b)
     if mode in ('enable','disable'):
         s['control']['auto']=mode=='enable'
@@ -132,7 +180,7 @@ def execute(ctx,b,mode,workers,now,deadline):
         return {'execution':'CONTROL_RECORDED'}
     result={}
     if mode!='history':
-        tasks,unknown=engine.planner(ctx,now)
+        tasks,unknown=cached or engine.planner(ctx,now)
         if mode=='sample':
             # One verified TWSE object, one formerly quarantined TPEx and one paid day.
             tasks=[t for t in tasks if t['period']=='2026-12-23' and (t['provider'],t['dataset']) in
@@ -143,26 +191,30 @@ def execute(ctx,b,mode,workers,now,deadline):
             keys.extend(k for k in s['jobs'][key].get('children',[]) if k not in keys)
         s['frozen']=sorted(keys)
         prices=scope(s,keys)
-        if mode in ('incremental','sample','full','repair','tick'):
+        if mode in ('catchup','incremental','sample','full','repair','tick'):
             repair(ctx,b,keys)
-            until=deadline-120 if mode in ('full','sample') else deadline
+            until=deadline-120 if mode in ('catchup','full','sample','repair','tick') else deadline
             result['daily']=engine.daily(ctx,b,keys,workers,until,limit=3 if mode=='sample' else None)
-        if mode in ('sample','verify','publish','full') and time.monotonic()<deadline:
+        if mode in ('catchup','sample','verify','publish','full','repair','tick') and time.monotonic()<deadline:
             release=mode in ('publish','full')
-            if mode in ('full','sample'):
+            if mode in ('catchup','full','sample','repair','tick'):
                 result['repaired']=correction.reconcile(ctx,b,keys,deadline)
             result['official']=publish.run(ctx,b,prices,deadline,release=release)
             others=[k for k in keys if k not in prices and s['jobs'][k]['provider'] not in engine.FM
                     and s['jobs'][k]['dataset']!='publication_catalog']
+            unresolved_catalog=any(s['jobs'][k]['dataset']=='publication_catalog' and
+                                   not s['jobs'][k].get('children') for k in keys)
             if others and time.monotonic()<deadline:
-                result['native']=native_check.run(ctx,b,others,deadline,release=release)
-            if mode in ('full','sample'):
+                result['native']=native_check.run(ctx,b,others,deadline,release=release and not unresolved_catalog)
+            if unresolved_catalog:
+                result['catalog']='NDC_UNRESOLVED'
+            if mode in ('catchup','full','sample','repair','tick'):
                 fixed=correction.reconcile(ctx,b,keys,deadline)
                 result['repaired']+=fixed
                 if set(fixed)&set(prices):
                     result['official']=publish.run(ctx,b,prices,deadline,release=release)
                 if set(fixed)&set(others):
-                    result['native']=native_check.run(ctx,b,others,deadline,release=release)
+                    result['native']=native_check.run(ctx,b,others,deadline,release=release and not unresolved_catalog)
                 for k in result['repaired']:
                     if k not in s.get('publish_errors',{}) and any(k in v['verified'] for v in s.get('publish_checks',{}).values()):
                         for row in s['revisions'][k].values():

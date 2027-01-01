@@ -10,10 +10,8 @@ POLICY=json.loads(Path(__file__).with_name('policy.json').read_text())
 def start(mode):
     require(os.getenv('GITHUB_REPOSITORY')=='danny541690/C1-PAID-DOWNLOADER' and
             os.getenv('GITHUB_REF') in ('refs/heads/codex/investment-v2','refs/heads/main')
-            and os.getenv('GITHUB_EVENT_NAME') in ('workflow_dispatch','schedule','push')
+            and os.getenv('GITHUB_EVENT_NAME') in ('workflow_dispatch','schedule')
             and os.getenv('GITHUB_JOB')=='hub' and os.getenv('GITHUB_ACTIONS')=='true','HUB_ONLY')
-    if os.getenv('GITHUB_EVENT_NAME')=='push':
-        require(mode=='sample','SAMPLE_ONLY')
     ctx=Context()
     rid=os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']
     epoch=int(os.environ['GITHUB_RUN_NUMBER'])*10000+int(os.environ['GITHUB_RUN_ATTEMPT'])

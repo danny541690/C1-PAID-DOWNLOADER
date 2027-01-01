@@ -1,16 +1,16 @@
 name: JARVIS shared Hub
-run-name: Investment V2.0 | ${{ inputs.mode || (github.event_name == 'schedule' && 'tick' || 'sample') }}
+run-name: Investment V2.0 | ${{ inputs.mode || (github.event_name == 'schedule' && 'tick' || 'offline') }}
 on:
   push:
     branches: ['codex/investment-v2']
-    paths: ['investment_v2/SAMPLE']
+    paths: ['investment_v2/**', 'test1/native_contracts.py', '.github/workflows/jarvis-hub.yml']
   schedule:
     - cron: '7,22,37,52 * * * *'
   workflow_dispatch:
     inputs:
       mode:
         type: choice
-        options: [pilot, sample, plan, incremental, repair, history, verify, publish, full, enable, disable]
+        options: [pilot, sample, plan, catchup, incremental, repair, history, verify, publish, full, enable, disable]
         default: pilot
         required: true
       workers:
@@ -39,7 +39,9 @@ jobs:
         run: |
           python3 -m pip install -q -r test1/requirements.txt
           python3 -B -m unittest discover -s investment_v2 -t .
+          python3 -B -m unittest test1.test_native_contracts
       - name: Single Hub
+        if: github.event_name != 'push'
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
@@ -47,5 +49,5 @@ jobs:
           FINMIND_FREE_TOKEN: ${{ secrets.FINMIND_FREE_TOKEN }}
           FINMIND_BACKER_TOKEN: ${{ secrets.FINMIND_BACKER_TOKEN }}
           WORKERS: ${{ inputs.workers || '4' }}
-          MODE: ${{ inputs.mode || (github.event_name == 'schedule' && 'tick' || 'sample') }}
+          MODE: ${{ inputs.mode || (github.event_name == 'schedule' && 'tick' || 'offline') }}
         run: python3 -B -m investment_v2.hub

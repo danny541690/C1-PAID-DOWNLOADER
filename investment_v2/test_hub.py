@@ -122,3 +122,21 @@ class Flow(unittest.TestCase):
             self.assertEqual(self.ctx.read(after),newer['body'])
             self.assertEqual(correction.reconcile(self.ctx,self.b,[key],self.end),[])
             self.assertEqual(self.b.state['attempts'][key]['lifetime_repair'],1)
+    def test_catchup_verifies_without_publication(self):
+        with patch.object(engine,'planner',return_value=(self.tasks,[])),\
+             patch.object(engine.HttpClient,'request',side_effect=self.get):
+            v=hub.execute(self.ctx,self.b,'catchup',2,self.now,self.end)
+            self.assertEqual(v['info']['official']['status'],'VERIFIED')
+            self.assertEqual(len(v['releases']),0)
+            self.assertEqual(len(v['by_dataset']),2)
+            self.assertFalse(hub.due(self.b.state,self.b.state['frozen'],time.time()))
+            self.assertEqual(v['completeness']['status'],'UNKNOWN')
+            self.assertTrue(all(q['rate']==1 for q in v['scope_quality'].values()))
+    def test_one_failed_source_does_not_hide_others(self):
+        keys=engine.freeze(self.ctx,self.b,[self.paid]+self.tasks,[])
+        def missing(role):
+            raise TimeoutError()
+        engine.daily(self.ctx,self.b,keys,2,self.end,SimpleNamespace(request=self.get),account=missing)
+        self.assertEqual(sorted(self.net),['TPEx','TWSE'])
+        self.assertEqual(len(summary(self.b.state)['accepted']),2)
+        self.assertEqual(self.b.state['jobs'][keys[0]]['status'],'DEFERRED')
