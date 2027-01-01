@@ -1,33 +1,44 @@
 name: JARVIS shared Hub
-run-name: JARVIS Hub | Investment V1 isolated readback
+run-name: Investment V2.0 | ${{ inputs.mode || (github.event_name == 'schedule' && 'tick' || 'pilot') }}
 on:
+  push:
+    branches: ['codex/investment-v2']
+    paths: ['investment_v2/VERIFY']
   workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [pilot]
+        default: pilot
+        required: true
 permissions:
   contents: read
-# This reader has no QA007 writer. Never replace a pending production tick.
+  actions: read
 concurrency:
-  group: investment-test1-catalogue-read
+  group: fd-bronze-qa-007
   cancel-in-progress: false
 jobs:
-  catalogue:
-    if: github.repository == 'danny541690/C1-PAID-DOWNLOADER' && github.ref == 'refs/heads/codex/investment-v1-test1' && github.run_attempt == 1
+  hub:
+    if: github.repository == 'danny541690/C1-PAID-DOWNLOADER' && (github.ref == 'refs/heads/codex/investment-v2' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
-    timeout-minutes: 65
+    timeout-minutes: 255
     env:
-      PYTHONPATH: vendor_daily
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONPATH: vendor_daily:scripts/jarvis099_bronze_migration:test1
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.sha }}
           persist-credentials: false
-      - run: |
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          python3 -B -m bronze_auto verify-release
-          export PYTHONPATH="$PWD:$PWD/vendor_daily"
-          cd test1 && python3 -B run.py selftest
-      - name: Check existing evidence and reconcile one readback
+      - name: Offline contracts
+        run: |
+          python3 -m pip install -q -r test1/requirements.txt
+          python3 -B -m unittest discover -s investment_v2 -t .
+      - name: Single Hub
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
-        run: python3 -B -m bronze_auto test1 repair --state "$RUNNER_TEMP" --recheck
+          FINMIND_FREE_TOKEN: ${{ secrets.FINMIND_FREE_TOKEN }}
+          FINMIND_BACKER_TOKEN: ${{ secrets.FINMIND_BACKER_TOKEN }}
+          MODE: ${{ inputs.mode || (github.event_name == 'schedule' && 'tick' || 'pilot') }}
+        run: python3 -B -m investment_v2.startup

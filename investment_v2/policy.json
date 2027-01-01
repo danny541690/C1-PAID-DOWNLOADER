@@ -1,0 +1,36 @@
+{
+  "project": "J099-IV2",
+  "gov": "GOV1",
+  "begin": "2026-12-17",
+  "workers": 4,
+  "worker_max": 8,
+  "shared_limit": 120,
+  "max_attempts": 3,
+  "batch": 12,
+  "minutes": 225,
+  "history_batch": 24,
+  "history_pause": 0.99,
+  "auto_default": false,
+  "release_default": false,
+  "timezone": "Asia/Taipei",
+  "prices_release": [
+    [
+      "TWSE",
+      "prices_indices"
+    ],
+    [
+      "TPEx",
+      "prices"
+    ]
+  ],
+  "sources": [
+    "TWSE",
+    "TPEx",
+    "TAIFEX",
+    "MOPS",
+    "NDC",
+    "TDCC",
+    "FinMind_Backer",
+    "FinMind_Free"
+  ]
+}

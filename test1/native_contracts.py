@@ -232,7 +232,7 @@ class Candidates:
                 continue
             columns = [name.strip() for name in table.get("fields", [])]
             title = table.get("title", "")
-            if "每日收盤行情" in title:
+            if "每日收盤行情" in title or (not tse and title == "上櫃股票行情"):
                 kind = "PRICE"
                 required = (symbol, close, "成交股數")
             elif not tse and title == "三大法人買賣明細資訊":
