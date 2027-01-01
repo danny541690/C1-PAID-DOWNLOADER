@@ -32,5 +32,8 @@
     "TDCC",
     "FinMind_Backer",
     "FinMind_Free"
-  ]
+  ],
+  "backer_probe_hours": 24,
+  "backer_probe_day": "2026-12-18",
+  "backer_auto_purchase": false
 }

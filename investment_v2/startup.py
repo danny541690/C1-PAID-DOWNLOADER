@@ -20,7 +20,9 @@ def start(mode):
     return ctx,book
 
 def probe(ctx,b):
-    from . import pilot
+    from . import pilot,backer
+    if backer.closed(b.state):
+        return {'status':'HOLD','reason':'BACKER_PAUSED'}
     targets=[k for k,x in ctx.cp['tasks'].items() if x['task']['provider']=='FinMind_Backer'
              and x['task']['period']=='2026-12-23' and x['task']['dataset']=='TaiwanStockPrice']
     require(len(targets)==1,'SCOPE')
@@ -35,6 +37,8 @@ def probe(ctx,b):
     b.commit('PROBE_INTENT',key=k)
     result=pilot.run(ctx.cp)
     b.state['pilot']=result
+    if result['reason'] in ('PILOT_AUTH_REQUIRED','PILOT_DATASET_DENIED'):
+        backer.pause(b,result['reason'])
     b.commit('PROBE_RESULT',key=k,result=result)
     return result
 

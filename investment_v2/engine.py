@@ -11,7 +11,7 @@ from bronze_auto.controller import task_identity
 from bronze_auto.policy import can_attempt,new_attempt_state,reserve_attempt,source_account
 from bronze_auto.sources import HttpClient
 from bronze_auto.journal import digest,canonical,MissingObject,JournalError
-from . import finmind,official,pipeline
+from . import finmind,official,pipeline,backer
 from .ledger import checked,require,pack,unpack,reserve,put,stamp
 from .startup import POLICY
 
@@ -191,6 +191,8 @@ def layers(ctx,b,keys):
     values={}
     for k in keys:
         r=b.state['jobs'][k]
+        if r['provider']==finmind.BACK and backer.closed(b.state):
+            continue
         if r['status']!='BRONZE' or k in b.state.get('uncertain',{}):
             continue
         try:
@@ -223,6 +225,8 @@ def choose(s,keys,width,stops,now):
         if r['status'] not in READY or r.get('after',0)>now:
             continue
         p=r['provider']
+        if p==finmind.BACK and backer.closed(s):
+            continue
         if not r.get('replay') and (p in stops or source_account(p) in stops):
             continue
         buckets[source_account(p)].append(k)
@@ -249,14 +253,40 @@ def daily(ctx,b,keys,workers,deadline,client=None,limit=None,account=finmind.acc
     s=b.state
     client=client or HttpClient(timeout=28)
     width=workers
-    stops=set()
+    stops={'FinMind_shared'} if s.get('fm_wait_until',0)>time.time() else set()
     balance={}
     done=0
     jobs=s['jobs']
+    # Read role information before any queued Backer work. Never bill a
+    # business attempt for an account check. Positive hints are not a grant.
+    waiting=next((k for k in keys if jobs[k]['provider']==finmind.BACK and
+                  jobs[k]['status'] in READY|{'BRONZE'}),None)
+    if (waiting and not backer.closed(s) and 'FinMind_shared' not in stops
+            and quota(s,'FinMind_shared')):
+        b.commit('BACKER_USAGE_INTENT',role=finmind.BACK)
+        try:
+            usage=account(finmind.BACK)
+        except Exception:
+            usage={'state':'UNKNOWN','reason':'USAGE_UNPROVEN'}
+        if usage['state']=='AUTH':
+            error(b,waiting,'ACCOUNT',usage['reason'],'L3','DEFERRED')
+            backer.pause(b,usage['reason'],task=waiting)
+            stops.add(finmind.BACK)
+        elif usage['state']=='QUOTA':
+            stops.add('FinMind_shared')
+            s['fm_wait_until']=time.time()+3600
+        elif usage['state']=='OK' and (usage.get('remaining') or 0)>1:
+            balance[finmind.BACK]=usage['remaining']-1
+        else:
+            stops.add(finmind.BACK)
+            if not jobs[waiting].get('bronze'):
+                error(b,waiting,'ACCOUNT',usage.get('reason','USAGE_UNPROVEN'),'L3','DEFERRED')
+                jobs[waiting]['after']=time.time()+900
+        b.commit('BACKER_USAGE_CHECKED',outcome=usage['state'])
     for k in list(keys):
         keys.extend(x for x in jobs[k].get('children',[]) if x not in keys)
     while time.monotonic()<deadline and (limit is None or done<limit):
-        backlog=[k for k in keys if jobs[k]['status']=='BRONZE' and k not in s.get('uncertain',{})]
+        backlog=[k for k in keys if jobs[k]['status']=='BRONZE' and not (jobs[k]['provider']==finmind.BACK and backer.closed(s)) and k not in s.get('uncertain',{})]
         if backlog:
             layers(ctx,b,backlog[:workers])
             continue
@@ -287,6 +317,12 @@ def daily(ctx,b,keys,workers,deadline,client=None,limit=None,account=finmind.acc
                         if usage['state']!='OK' or remaining<=0:
                             stops.add(acct if usage['state']=='QUOTA' else p)
                             error(b,k,'ACCOUNT',usage['reason'],'L3','DEFERRED')
+                            if usage['state']=='QUOTA':
+                                s['fm_wait_until']=time.time()+3600
+                            if p==finmind.BACK and usage['state']=='AUTH':
+                                backer.pause(b,usage['reason'],task=k)
+                            else:
+                                r['after']=time.time()+900
                             continue
                         balance[p]=remaining
                     if min(balance.values(),default=0)<=0:
@@ -337,6 +373,10 @@ def daily(ctx,b,keys,workers,deadline,client=None,limit=None,account=finmind.acc
                     stops.add(source_account(t['provider']) if status=='QUOTA' or resp.get('status')==429 else t['provider'])
                     error(b,k,'FETCH',info['reason'],'L3','DEFERRED',http=resp.get('status'))
                     r['after']=time.time()+(3600 if status=='QUOTA' else 900)
+                    if t['provider'] in FM and status=='QUOTA':
+                        s['fm_wait_until']=time.time()+3600
+                    if t['provider']==finmind.BACK and status=='AUTH':
+                        backer.pause(b,info['reason'],task=k)
                 elif status in ('RETRY','EMPTY') and can_attempt(s['attempts'][k],'download'):
                     error(b,k,'FETCH',info['reason'],'L1','RETRY',http=resp.get('status'))
                     r['after']=time.time()+(21600 if status=='EMPTY' else 30*2**min(5,s['attempts'][k]['incident_download']))

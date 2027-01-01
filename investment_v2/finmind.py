@@ -110,6 +110,9 @@ def free_tasks(state, read):
 def _classify(http, doc):
     msg = str(doc.get("msg", "")).lower()
     code = str(http if http != 200 else doc.get("status", 200))
+    if any(x in msg for x in ("subscription expired", "plan expired", "membership expired",
+                              "your level is free", "payment required", "方案已到期", "權限已過期")):
+        return "AUTH", "FINMIND_PLAN_EXPIRED", "PROVIDER"
     if code in ("402", "429") or "request limit" in msg or "request reach" in msg or "quota" in msg:
         return "QUOTA", "FINMIND_SHARED_QUOTA", "FinMind_shared"
     if "ip banned" in msg or "ip is banned" in msg or code == "403" and "ban" in msg:
@@ -151,6 +154,10 @@ def account(role):
                         remaining=0 if state == "QUOTA" else None, reason=reason, scope=scope)
         if not isinstance(doc, dict) or len(raw) > 65536:
             raise ValueError
+        # Optional role hints can deny access. An absent or positive hint alone never reopens a gate.
+        if role == BACK and any(str(doc.get(k,"")).strip().lower() in ("free","register","registered","expired")
+                                for k in ("level","user_level","plan","membership")):
+            return dict(state="AUTH",remaining=None,reason="FINMIND_REGISTER_ONLY")
         counts = [doc[k] for k in ("api_request_limit", "user_count")]
         if not all(re.fullmatch(r"[0-9]+", str(n)) for n in counts):
             raise ValueError

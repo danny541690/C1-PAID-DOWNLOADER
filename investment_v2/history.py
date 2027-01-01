@@ -1,4 +1,4 @@
-"""Private historical partitions. A cursor counts reconciled groups, never passes.
+"""Private historical partitions. The cursor counts scanned groups, never passes.
 
 One commit owner, no cross-worker state or Drive writes. A batch has one durable
 processing intent, one save reservation and one readback commit. The historical
@@ -7,11 +7,12 @@ data. The Drive reader owns bounded GET backoff. No second network retry loop.
 """
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+import base64
 import gzip
 import io
 import json
-from itertools import islice
 import time
+import zlib
 
 from bronze_auto.journal import canonical, digest
 from . import inventory, pipeline
@@ -37,11 +38,41 @@ def _line(value):
     return gzip.compress(canonical(value) + b'\n', compresslevel=3, mtime=0)
 
 
-def _plan(group, allow, last):
+def _paused(state):
+    return state.get('backer',{}).get('state') in ('PAUSED','PROBING')
+
+
+def _queue(state):
+    # Fixed storage per sealed group. Zero = absent, otherwise prior attempts + 1.
+    # Only the compressed vector, never the workset or inputs, enters checkpoints.
+    if not state.get('history_backer_queue'):
+        require(not state.get('history_backer_pending'), 'HISTORY_QUEUE_MISSING')
+        return bytearray(inventory.GROUP_COUNT)
+    decoder = zlib.decompressobj()
+    body = decoder.decompress(base64.b64decode(state['history_backer_queue'],validate=True),
+                              inventory.GROUP_COUNT+1)
+    require(decoder.eof and not decoder.unused_data and len(body)==inventory.GROUP_COUNT
+            and len(body)-body.count(0)==state['history_backer_pending']
+            and body.count(0,state['cursor'])==len(body)-state['cursor'], 'HISTORY_QUEUE_DRIFT')
+    return bytearray(body)
+
+
+def _save_queue(state, queue):
+    n = len(queue)-queue.count(0)
+    state['history_backer_pending'] = n
+    if n:
+        state['history_backer_queue'] = base64.b64encode(zlib.compress(queue,1)).decode('ascii')
+    else:
+        state.pop('history_backer_queue',None)
+
+
+def _plan(group, allow, last, paused=False):
     t = group[0]
     retained = t.get('prior', False)
     if retained and (t['prior_status'] == 'CANDIDATE' or t['task'] not in allow):
         return 'RETAIN', last
+    if paused and t['provider']=='FinMind_Backer':
+        return 'DEFER_BACKER', last
     if any(x.get('gate', 'PROBE_BRONZE') != 'PROBE_BRONZE' for x in group):
         return 'HOLD_SCOPE', last
     if last >= MAX_ATTEMPTS:
@@ -56,6 +87,8 @@ def _record(ctx, group, plan):
     if action == 'RETAIN':
         return _line(dict(base, status=t['prior_status'], level=t['prior_level'],
                           issues=t['prior_issues'], handoff=PREVIOUS))
+    if action == 'DEFER_BACKER':
+        return _line(dict(base,status='DEFERRED',level='L3',issues=[]))
     if action != 'CONVERT':
         return _line(dict(base, status='QUARANTINE', level='L3', issues=[action]))
     phase = 'READ'
@@ -91,6 +124,11 @@ def _validate(record, expected_index, plan):
             [record['action'],record['used']] == list(plan), 'HISTORY_RECORD_ID')
     t = g[0]
     action = record['action']
+    if action == 'DEFER_BACKER':
+        require(t['provider']=='FinMind_Backer' and len(g)==1 and
+                record['status']=='DEFERRED' and not record['issues'] and
+                'candidate' not in record, 'HISTORY_DEFER')
+        return {}
     if action == 'RETAIN':
         require(len(g) == 1 and t['prior'] and record['status'] == t['prior_status']
                 and record['issues'] == t['prior_issues'] and record['level'] == t['prior_level']
@@ -120,14 +158,30 @@ def apply(ctx, b, key, item, data):
             and len(data) == item['ref']['size'], 'HISTORY_FENCE')
     tally = Counter()
     lanes = Counter()
+    replay = intent.get('replay',False)
+    indexes = intent.get('indexes',list(range(start,start+len(plans))))
+    require(len(indexes)==len(plans) and (indexes==sorted(set(indexes)) if replay else
+            indexes==list(range(start,start+len(plans)))), 'HISTORY_INDEXES')
+    queue = _queue(b.state)
+    deferred = 0
     with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
         header = json.loads(next(stream))
         require(header == meta, 'HISTORY_HEADER')
         for offset, plan in enumerate(plans):
             record = json.loads(next(stream))
             require(_hash(record['group']) == intent['inputs'][offset], 'HISTORY_INPUT')
-            counts = _validate(record, start+offset, plan)
+            index = indexes[offset]
+            counts = _validate(record, index, plan)
             lane = record['group'][0]['provider']
+            if replay:
+                require(0 <= index < start and queue[index] and lane=='FinMind_Backer'
+                        and record['used']>=queue[index]-1, 'HISTORY_REPLAY_DRIFT')
+                queue[index] = 0
+            if record['action']=='DEFER_BACKER':
+                require(0 <= record['used'] < 255, 'HISTORY_QUEUE_ATTEMPTS')
+                queue[index] = record['used']+1
+                deferred += 1
+                continue
             lanes[lane] += 1
             tally['files'] += len(record['group'])
             tally['groups'] += 1
@@ -139,24 +193,26 @@ def apply(ctx, b, key, item, data):
             for k in ('raw','silver','gold'):
                 tally[prefix+'_'+k] += counts.get(k,0)
         require(not stream.read(1), 'HISTORY_EXTRA_ROW')
-    end = start + len(plans)
-    require(tally['groups'] == sum(lanes.values()) == len(plans)
+    end = start if replay else start + len(plans)
+    require(tally['groups'] == sum(lanes.values()) == len(plans)-deferred
             and end <= inventory.GROUP_COUNT, 'HISTORY_TOTALS')
     ref = item['ref']
     history = b.state['history']
     require(meta.get('previous') == (history[-1]['ref'] if history else None), 'HISTORY_PARENT')
-    history.append(dict(start=start,end=end,ref=ref))
+    history.append(dict(start=start,end=end,ref=ref,replay=replay))
     del history[:-8]  # Older references remain linked from each segment and full checkpoint.
     for k, values in (('history_counts',tally),('history_lanes',lanes)):
         acc = Counter(b.state.get(k,{}))
         acc.update(values)
         b.state[k] = dict(acc)
     b.state['cursor'] = end
-    b.state['history_issues'] = b.state['history_counts']['issues']
+    _save_queue(b.state, queue)
+    b.state['history_issues'] = b.state['history_counts'].get('issues',0)
     b.state['history_segments'] = b.state.get('history_segments',0) + 1
     del b.state['history_intent']
     b.log('HISTORY_APPLY',key=key,start=start,end=end,ref=ref,counts=dict(tally),
-          lanes=dict(lanes),financial_coverage=None,research='HOLD')
+          lanes=dict(lanes),deferred=deferred,replay=replay,
+          financial_coverage=None,research='HOLD')
 
 
 def _recover(ctx, b):
@@ -175,7 +231,7 @@ def _recover(ctx, b):
     b.commit('HISTORY_CHECKPOINT',cursor=b.state['cursor'])
 
 
-def _chunk(iterator, first, limit, previous, allow):
+def _chunk(iterator, first, limit, previous, allow, cursor):
     batch = [first]
     total = sum(r['size'] for r in first)
     retain_only = first[0].get('prior') and not allow
@@ -188,7 +244,8 @@ def _chunk(iterator, first, limit, previous, allow):
         if row is None:
             break
         size = sum(t['size'] for t in row)
-        if not previous and ((not retain_only and total+size > BYTES) or
+        if not previous and ((row[0]['group_index'] < cursor) != (first[0]['group_index'] < cursor)
+                or (not retain_only and total+size > BYTES) or
                 bool(row[0].get('prior')) != bool(first[0].get('prior'))):
             extra = row
             break
@@ -202,43 +259,82 @@ def run(ctx, b, workers, deadline, limit=None):
     require(1 <= workers <= 8 and (limit is None or limit >= 0), 'HISTORY_LIMIT')
     _recover(ctx,b)
     start = b.state['cursor']
-    budget = inventory.GROUP_COUNT-start if limit is None else limit
+    paused = _paused(b.state)
+    queue = _queue(b.state)
+    interrupted = b.state.get('history_intent')
+    # Restore a previously reserved batch first. If access has since expired,
+    # re-queue its jobs without charging an additional attempt.
+    if interrupted:
+        retry_count = len(interrupted['plans']) if interrupted.get('replay') else 0
+    else:
+        retry_count = 0 if paused else b.state.get('history_backer_pending',0)
+    budget = inventory.GROUP_COUNT-start+retry_count
+    if limit is not None:
+        budget = min(limit,budget)
+    dispatched = 0
     def result(reason):
-        return dict(status=reason, cursor=b.state['cursor'], groups=b.state['cursor']-start,
-                    remaining=inventory.GROUP_COUNT-b.state['cursor'], research='HOLD',
+        pending = b.state.get('history_backer_pending',0)
+        remaining = inventory.GROUP_COUNT-b.state['cursor']+pending
+        if reason=='PAUSED':
+            if remaining==0:
+                reason='RECONCILED'
+            elif paused and pending==remaining:
+                reason='BACKER_PAUSED'
+        return dict(status=reason, cursor=b.state['cursor'], groups=dispatched,
+                    remaining=remaining,backer_pending=pending,research='HOLD',
                     financial_coverage=None)
     def blocked():
         return b.state['pending'] or any(k.startswith('history/') for k in b.state.get('uncertain',{}))
     if blocked():
         return result('UNRESOLVED_WRITE')
-    if start >= inventory.GROUP_COUNT or budget == 0 or _left(deadline) <= 0:
-        return result('RECONCILED' if start == inventory.GROUP_COUNT else 'PAUSED')
+    if budget == 0 or _left(deadline) <= 0:
+        return result('PAUSED')
     allow = set(b.state.get('history_retry_allow', []))
-    iterator = islice(ctx.inventory(), start, None)
+    def eligible():
+        remaining = retry_count
+        for idx,group in enumerate(ctx.inventory()):
+            if idx < start:
+                if remaining and queue[idx]:
+                    require(group[0]['group_index']==idx and group[0]['provider']=='FinMind_Backer',
+                            'HISTORY_QUEUE_SOURCE')
+                    remaining -= 1
+                    yield group
+            else:
+                require(not remaining,'HISTORY_QUEUE_ORDER')
+                yield group
+    iterator = eligible()
     extra = None
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        while budget > 0 and b.state['cursor'] < inventory.GROUP_COUNT:
+        while budget > 0:
             old = b.state.get('history_intent')
             first = extra if extra is not None else next(iterator, None)
             if first is None:
                 return result('INVENTORY_ENDED')
-            batch,extra = _chunk(iterator,first,budget,old,allow)
             cursor = b.state['cursor']
-            require(all(all(t['group_index'] == cursor+i for t in group)
-                        for i,group in enumerate(batch)), 'HISTORY_ORDER')
+            batch,extra = _chunk(iterator,first,budget,old,allow,cursor)
+            indexes = [group[0]['group_index'] for group in batch]
+            replay = indexes[0] < cursor
+            require(all(all(t['group_index'] == i for t in group)
+                        for i,group in zip(indexes,batch)) and
+                    (all(0<=i<start and queue[i] for i in indexes) if replay else
+                     indexes==list(range(cursor,cursor+len(batch)))), 'HISTORY_ORDER')
             if _left(deadline) < (150 if sum(t['size'] for t in first) > BYTES else 45):
                 return result('PAUSED')
             inputs = [_hash(group) for group in batch]
-            key = 'history/%09d/%s' % (cursor,_hash(inputs))
+            prefix = 'history/replay/' if replay else 'history/'
+            key = prefix+'%09d/%s' % (cursor,_hash(inputs))
             if old:
                 require(old['key'] == key and old['inputs'] == inputs, 'HISTORY_INTENT_DRIFT')
             plans = []
             for i,group in enumerate(batch):
                 prior = max(r.get('used',0) for r in group)
+                if replay:
+                    prior = max(prior,queue[indexes[i]]-1)
                 used = old['plans'][i][1] if old else prior
                 require(prior <= used <= max(prior,MAX_ATTEMPTS), 'HISTORY_ATTEMPT_DRIFT')
-                plans.append(list(_plan(group,allow,used)))
-            intent = dict(key=key,start=cursor,inputs=inputs,plans=plans)
+                plans.append(list(_plan(group,allow,used,paused)))
+            intent = dict(key=key,start=cursor,inputs=inputs,plans=plans,
+                          replay=replay,indexes=indexes)
             b.state['history_intent'] = intent
             b.commit('HISTORY_INTENT',key=key,interrupted=bool(old),groups=len(batch))
             previous = b.state['history'][-1]['ref'] if b.state['history'] else None
@@ -249,9 +345,12 @@ def run(ctx, b, workers, deadline, limit=None):
             for chunk in pool.map(lambda pair: _record(ctx,*pair), zip(batch,plans)):
                 stream.write(chunk)
             name = 'IV2-HISTORY-%09d-%09d.jsonl.gz' % (cursor,cursor+len(batch))
+            if replay:
+                name = 'IV2-HISTORY-REPLAY-%09d-%s.jsonl.gz' % (indexes[0],_hash(intent)[:20])
             b.stage({key:(name, stream.getvalue(),meta)})
             _recover(ctx,b)
             if blocked():
                 return result('UNRESOLVED_WRITE')
+            dispatched += len(batch)
             budget -= len(batch)
-    return result('RECONCILED' if b.state['cursor'] == inventory.GROUP_COUNT else 'PAUSED')
+    return result('PAUSED')

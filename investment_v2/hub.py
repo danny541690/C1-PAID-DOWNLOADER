@@ -6,7 +6,7 @@ from collections import defaultdict
 from zoneinfo import ZoneInfo
 from bronze_auto.journal import digest,canonical,MissingObject
 from bronze_auto.policy import can_attempt,open_recovery
-from . import engine,history,publish,correction,native_check
+from . import engine,history,publish,correction,native_check,backer
 from .startup import start,probe,POLICY
 from .ledger import pack,checked,reserve,put,summary,require,stamp
 
@@ -48,6 +48,8 @@ def repair(ctx,b,keys):
     s=b.state
     for k in keys:
         r=s['jobs'][k]
+        if r['provider']==engine.finmind.BACK and backer.closed(s):
+            continue
         if k in s.get('native_pending',{}) or k in s.get('uncertain',{}):
             continue
         attempt=s['attempts'][k]
@@ -82,8 +84,13 @@ def finish(ctx,b,mode,runinfo):
     view=summary(s)
     view['run']=b.run
     view['history_lanes']=s.get('history_lanes',{})
+    view['history_backer_pending']=s.get('history_backer_pending',0)
+    view['remaining_history']=205857-s['cursor']+view['history_backer_pending']
     view['rev']=b.rev
     view['mode']=mode
+    view['backer']=s.get('backer',{'state':'NO_ACTIVE_HOLD'})
+    view['paid_deferred']=sum(1 for r in s['jobs'].values() if backer.closed(s)
+                              and r['provider']==engine.finmind.BACK and not r.get('bronze'))
     view['info']=runinfo
     view['checkpoint']=b.head
     for field in ('before','targets','unknown','history_counts','native_pending','uncertain',
@@ -133,7 +140,7 @@ def finish(ctx,b,mode,runinfo):
         else:
             view['scope_quality'][scope_id]=quality(None,None)
     view['execution']='PARTIAL' if (s.get('unknown') or view['open_errors'] or
-        view['history_issues'] or s.get('cursor',0)<205857 or any(not r.get('bronze')
+        view['history_issues'] or view['remaining_history'] or any(not r.get('bronze')
         and r.get('status')!='DISCOVERED' for r in s['jobs'].values())) else 'PROCESSED'
     payload=pack(view)
     ref=reserve(ctx.audit,'IV2-result-'+b.run+'.json.gz',payload)
@@ -147,8 +154,12 @@ def finish(ctx,b,mode,runinfo):
     return view
 
 def due(s,keys,now):
+    if backer.due(s):
+        return True
     for k in keys:
         job=s['jobs'].get(k)
+        if job and job['provider']==engine.finmind.BACK and backer.closed(s):
+            continue
         if not job or job['status']=='BRONZE':
             return True
         if job['status'] in engine.READY and job.get('after',0)<=now:
@@ -179,6 +190,8 @@ def execute(ctx,b,mode,workers,now,deadline):
         b.commit('CONTROL',auto=s['control']['auto'])
         return {'execution':'CONTROL_RECORDED'}
     result={}
+    if mode in ('catchup','incremental','sample','repair','tick','full','history') and backer.closed(s):
+        backer.check(b)
     if mode!='history':
         tasks,unknown=cached or engine.planner(ctx,now)
         if mode=='sample':

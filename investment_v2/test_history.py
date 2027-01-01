@@ -116,6 +116,65 @@ class HistoryTests(unittest.TestCase):
         r = history.run(self.ctx,self.b,2,time.monotonic()+1)
         self.assertEqual([r['cursor'], self.b.seq],[0,0])
 
+    def test_expired_backer_queues_without_starving_others(self):
+        for i in (0,2):
+            self.ctx.groups[i][0].update(provider='FinMind_Backer',used=1)
+        self.ctx.groups[3][0]['provider']='FinMind_Free'
+        self.b.state['backer']={'state':'PAUSED'}
+        with patch.object(inventory,'GROUP_COUNT',4):
+            result = self.execute(4)
+            self.assertCountEqual(self.ctx.reads,['task1','task3'])
+            self.assertEqual([result['cursor'],result['backer_pending'],result['remaining']],[4,2,2])
+            self.assertEqual([self.records()[i]['used'] for i in (0,2)],[1,1])
+            self.assertEqual(self.b.state['history_counts']['groups'],2)
+            self.b = self.book()
+            self.b.state['backer']['state']='PROBING'
+            self.assertEqual(self.execute(4)['status'],'BACKER_PAUSED')
+            self.assertEqual(len(self.ctx.reads),2)
+            self.b.state['backer']['state']='ACTIVE'
+            self.assertEqual(self.execute(1)['remaining'],1)
+            self.assertEqual(self.records()[0]['used'],2)
+            self.assertEqual(self.ctx.reads[-1],'task0')
+            self.b = self.book()
+            self.assertEqual(self.execute(1)['status'],'RECONCILED')
+            self.assertEqual(self.ctx.reads[-1],'task2')
+            self.assertEqual(self.b.state['history_counts']['groups'],4)
+            self.assertEqual(self.b.state['history_lanes']['FinMind_Backer'],2)
+            self.assertEqual(self.execute(4)['groups'],0)
+            self.assertNotIn('history_backer_queue',self.b.state)
+            self.assertEqual(len(self.ctx.reads),4)
+
+    def test_pending_and_fresh_do_not_share_cursor(self):
+        self.ctx.groups[0][0].update(provider='FinMind_Backer')
+        self.ctx.groups[1][0].update(provider='FinMind_Backer',prior=True,prior_status='CANDIDATE',
+            prior_level='L0',prior_issues=[],used=1,prior_bundle_sha256='f'*64,prior_counts={})
+        self.b.state['backer']={'state':'PROBING'}
+        self.assertEqual(self.execute(2)['backer_pending'],1)
+        self.assertEqual(self.ctx.reads,[])
+        self.assertEqual(self.records()[0]['action'],'RETAIN')
+        self.b.state['backer']['state']='ACTIVE'
+        self.assertEqual(self.execute(2)['cursor'],3)
+        self.assertEqual(self.ctx.reads,['task0','task2'])
+        self.assertEqual(self.b.state['history_counts']['groups'],3)
+
+    def test_backer_only_pause_replay_interrupted_after_stage(self):
+        for group in self.ctx.groups:
+            group[0].update(provider='FinMind_Backer')
+        self.b.state['backer']={'state':'PAUSED'}
+        self.assertEqual(self.execute(4)['backer_pending'],4)
+        self.assertEqual(self.ctx.reads,[])
+        self.assertEqual(self.b.state['history_issues'],0)
+        self.b.state['backer']['state']='ACTIVE'
+        with patch.object(self.b,'recover',side_effect=TimeoutError):
+            with self.assertRaises(TimeoutError):
+                self.execute(2)
+        self.b = self.book()
+        self.assertEqual(self.execute(0)['backer_pending'],2)
+        self.assertEqual(len(self.ctx.reads),2)
+        self.assertEqual(self.execute(2)['backer_pending'],0)
+        self.assertEqual(len(set(self.ctx.reads)),4)
+        self.assertEqual(self.b.state['history_counts']['groups'],4)
+
     @unittest.skipUnless(os.environ.get('J099_T2_ARCHIVES'), 'private archives optional')
     def test_retained_811_no_external_requests(self):
         root = Path(os.environ['J099_T2_ARCHIVES'])
