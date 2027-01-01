@@ -1,16 +1,22 @@
 name: JARVIS shared Hub
-run-name: Investment V2.0 | ${{ inputs.mode || (github.event_name == 'schedule' && 'tick' || 'pilot') }}
+run-name: Investment V2.0 | ${{ inputs.mode || (github.event_name == 'schedule' && 'tick' || 'sample') }}
 on:
   push:
     branches: ['codex/investment-v2']
-    paths: ['investment_v2/VERIFY']
+    paths: ['investment_v2/SAMPLE']
+  schedule:
+    - cron: '7,22,37,52 * * * *'
   workflow_dispatch:
     inputs:
       mode:
         type: choice
-        options: [pilot]
+        options: [pilot, sample, plan, incremental, repair, history, verify, publish, full, enable, disable]
         default: pilot
         required: true
+      workers:
+        type: string
+        default: '4'
+        required: false
 permissions:
   contents: read
   actions: read
@@ -40,5 +46,6 @@ jobs:
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
           FINMIND_FREE_TOKEN: ${{ secrets.FINMIND_FREE_TOKEN }}
           FINMIND_BACKER_TOKEN: ${{ secrets.FINMIND_BACKER_TOKEN }}
-          MODE: ${{ inputs.mode || (github.event_name == 'schedule' && 'tick' || 'pilot') }}
-        run: python3 -B -m investment_v2.startup
+          WORKERS: ${{ inputs.workers || '4' }}
+          MODE: ${{ inputs.mode || (github.event_name == 'schedule' && 'tick' || 'sample') }}
+        run: python3 -B -m investment_v2.hub

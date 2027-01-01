@@ -1,0 +1,178 @@
+"""Investment V2.0. Single entry for explicit, testable operations on C1."""
+import os
+import time
+import datetime as dt
+from collections import Counter,defaultdict
+from zoneinfo import ZoneInfo
+from bronze_auto.journal import digest,canonical,MissingObject
+from bronze_auto.policy import can_attempt,open_recovery
+from . import engine,history,publish
+from .startup import start,probe,POLICY
+from .ledger import pack,checked,reserve,put,summary,require,stamp
+
+MODES=('pilot','sample','plan','incremental','repair','history','verify','publish','full','enable','disable','tick')
+
+def quality(expected,matched,*,critical=0):
+    """Only for a frozen historical population. Never a release decision."""
+    if not expected or expected<0 or matched is None:
+        return dict(status='UNKNOWN',rate=None,pause=False)
+    require(0<=matched<=expected and critical>=0,'BAD_DENOMINATOR')
+    rate=matched/expected
+    return dict(status='MATCHED' if matched==expected and not critical else 'PARTIAL',
+                rate=rate,pause=not critical and rate>=POLICY['history_pause'])
+
+def scope(s,keys):
+    return sorted(k for k in keys if [s['jobs'][k]['provider'],s['jobs'][k]['dataset']] in POLICY['prices_release'])
+
+def recover(ctx,b):
+    s=b.state
+    if s.get('pending') or s.get('uncertain'):
+        b.recover(lambda *args:engine.apply(ctx,b,*args))
+    if s.get('native_pending'):
+        engine.reconcile_native(ctx,b)
+    if s.get('report_pending'):
+        ref=s['report_pending']
+        checked(ctx.audit,ref)
+        s['report']=s.pop('report_pending')
+    for k,r in s['jobs'].items():
+        if r['status']=='INTENT' and k not in s.get('native_pending',{}):
+            b.log('INTERRUPTED_READ',key=k,level='L1')
+            r['status']='READY'
+    if s.get('pilot',{}).get('status')=='ACCEPTED' and not s.get('pilot_accounted'):
+        # Pilot predates hourly rolling reservation. Conservatively carry its two calls once.
+        s['quota'].append(['FinMind_shared',time.time(),2])
+        s['pilot_accounted']=True
+    b.commit('RECONCILED',prior=b.seq)
+
+def repair(ctx,b,keys):
+    s=b.state
+    for k in keys:
+        r=s['jobs'][k]
+        if k in s.get('native_pending',{}) or k in s.get('uncertain',{}):
+            continue
+        attempt=s['attempts'][k]
+        if r['status']=='AUDIT_HOLD' and r.get('audit_retry'):
+            if r.get('audit_count',1)>=3:
+                continue
+            r['audit_count']=r.get('audit_count',1)+1
+            b.commit('AUDIT_REPLAY_INTENT',key=k)
+            item=r['audit_retry']
+            try:
+                engine.apply(ctx,b,k,item,checked(b.store,item['ref']))
+            except Exception as exc:
+                engine.error(b,k,'AUDIT',type(exc).__name__,'L2','AUDIT_HOLD')
+        elif r['status']=='READ_HOLD' and r.get('replay') and r.get('read_count',1)<3:
+            r['read_count']=r.get('read_count',1)+1
+            r['status']='READY'
+        elif r['status'] in ('HOLD','CONVERSION_HOLD','QUARANTINE','PARTIAL_CANDIDATE'):
+            last=r.get('error',{}).get('revision')
+            if r.get('bronze'):
+                # Do not spend a network attempt for an unbound formula.
+                if last and last!=b.rev and r.get('convert_count',1)<3:
+                    r['convert_count']=r.get('convert_count',1)+1
+                    r['status']='BRONZE'
+            elif can_attempt(attempt,'download'):
+                r['status']='REDOWNLOAD'
+        elif r['status']=='DEFERRED' and r.get('after',0)<=time.time():
+            r['status']='READY'
+    b.commit('REPAIR_PLAN',keys=keys)
+
+def finish(ctx,b,mode,runinfo):
+    s=b.state
+    view=summary(s)
+    view['run']=b.run
+    view['rev']=b.rev
+    view['mode']=mode
+    view['info']=runinfo
+    view['checkpoint']=b.head
+    for field in ('before','targets','unknown','history_counts','native_pending','uncertain',
+                  'publish_errors','publish_checks','publish_pending','control'):
+        view[field]=s.get(field)
+    view['lanes']={p:view['lanes'].get(p,{}) for p in POLICY['sources']}
+    dates=defaultdict(list)
+    view['files']={}
+    for k,r in s['jobs'].items():
+        if r.get('raw_ref'):
+            view['files'][k]=dict(raw=r['raw_ref'],partition=r.get('partition'),audit=r.get('validation'))
+        if r['task']['api_mode']=='MARKET_DAY':
+            dates[r['provider']+'/'+r['dataset']].append((r['requested'],r.get('period') if r.get('bronze') else None))
+    view['continuous_from_incremental_start']={}
+    for key,values in dates.items():
+        latest=None
+        for requested,actual in sorted(values):
+            if requested!=actual:
+                break
+            latest=actual
+        view['continuous_from_incremental_start'][key]=latest
+    view['completeness']=quality(None,None)
+    view['execution']='PARTIAL' if (s.get('unknown') or view['open_errors'] or
+        view['history_issues'] or s.get('cursor',0)<205857 or any(not r.get('bronze')
+        and r.get('status')!='DISCOVERED' for r in s['jobs'].values())) else 'PROCESSED'
+    payload=pack(view)
+    ref=reserve(ctx.audit,'IV2-result-'+b.run+'.json.gz',payload)
+    s['report_pending']=ref
+    b.commit('REPORT_INTENT',ref=ref)
+    put(ctx.audit,ref,payload)
+    s['report']=s.pop('report_pending')
+    s['last_run']=runinfo
+    s['next_check']=time.time()+900
+    b.commit('CLOSED',report=ref,research='HOLD',execution=view['execution'])
+    return view
+
+def execute(ctx,b,mode,workers,now,deadline):
+    s=b.state
+    if mode=='pilot':
+        return {'pilot':probe(ctx,b)}
+    if mode=='tick' and (not s['control']['auto'] or time.time()<s.get('next_check',0)):
+        return {'execution':'IDLE'}
+    recover(ctx,b)
+    if mode in ('enable','disable'):
+        s['control']['auto']=mode=='enable'
+        b.commit('CONTROL',auto=s['control']['auto'])
+        return {'execution':'CONTROL_RECORDED'}
+    result={}
+    if mode!='history':
+        tasks,unknown=engine.planner(ctx,now)
+        if mode=='sample':
+            # One verified TWSE object, one formerly quarantined TPEx and one paid day.
+            tasks=[t for t in tasks if t['period']=='2026-12-23' and (t['provider'],t['dataset']) in
+                {('TWSE','prices_indices'),('TPEx','prices'),('FinMind_Backer','TaiwanStockPrice')}]
+            require(len(tasks)==3 and s.get('pilot',{}).get('status')=='ACCEPTED','SAMPLE_SCOPE')
+        keys=engine.freeze(ctx,b,tasks,unknown)
+        prices=scope(s,keys)
+        if mode in ('incremental','sample','full','repair','tick'):
+            repair(ctx,b,keys)
+            until=deadline-120 if mode in ('full','sample') else deadline
+            result['daily']=engine.daily(ctx,b,keys,workers,until,limit=3 if mode=='sample' else None)
+        if mode in ('sample','verify','publish','full') and time.monotonic()<deadline:
+            result['official']=publish.run(ctx,b,prices,deadline,release=mode in ('publish','full'))
+    if mode in ('history','full','sample') and time.monotonic()<deadline:
+        result['history']=history.run(ctx,b,workers,deadline,limit=811 if mode=='sample' and
+                                      s['cursor']==0 else 0 if mode=='sample' else None)
+    return finish(ctx,b,mode,result)
+
+def main():
+    mode=os.getenv('MODE') or 'pilot'
+    step='START'
+    try:
+        require(mode in MODES,'MODE')
+        workers=int(os.getenv('WORKERS') or POLICY['workers'])
+        require(1<=workers<=POLICY['worker_max'],'WORKERS')
+        if os.getenv('GITHUB_EVENT_NAME')=='schedule':
+            require(mode=='tick','TICK_ONLY')
+        deadline=time.monotonic()+60*(12 if mode=='sample' else 11 if mode=='tick' else POLICY['minutes'])
+        ctx,b=start(mode)
+        step='RUN'
+        view=execute(ctx,b,mode,workers,dt.datetime.now(ZoneInfo('Asia/Taipei')),deadline)
+        print('IV2 RESULT',mode,view.get('execution',view.get('pilot',{}).get('status','HOLD')),
+              'official',view.get('info',{}).get('official',{}).get('status','NOT_RELEASED'))
+        if mode=='pilot' and view['pilot']['status']!='ACCEPTED':
+            raise SystemExit(2)
+        if mode in ('publish','full') and view.get('info',{}).get('official',{}).get('status')!='COMMITTED':
+            raise SystemExit(2)
+    except Exception as exc:
+        print('HUB HOLD',step,type(exc).__name__)
+        raise SystemExit(1) from None
+
+if __name__=='__main__':
+    main()

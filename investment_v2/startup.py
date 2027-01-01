@@ -13,7 +13,7 @@ def start(mode):
             and os.getenv('GITHUB_EVENT_NAME') in ('workflow_dispatch','schedule','push')
             and os.getenv('GITHUB_JOB')=='hub' and os.getenv('GITHUB_ACTIONS')=='true','HUB_ONLY')
     if os.getenv('GITHUB_EVENT_NAME')=='push':
-        require(mode=='pilot','PILOT_ONLY')
+        require(mode=='sample','SAMPLE_ONLY')
     ctx=Context()
     rid=os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']
     epoch=int(os.environ['GITHUB_RUN_NUMBER'])*10000+int(os.environ['GITHUB_RUN_ATTEMPT'])
