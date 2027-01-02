@@ -110,8 +110,13 @@ def _receipt(rows, s):
     days = {r[1] for r in s['silver']}
     identity = [[t['id'], t['revision'], t['provider'], t['dataset_hint'],
                  t.get('expected_day'), t.get('name'), t.get('path')] for t in rows]
+    rule = RULE
+    if any(row.get('market_rule') for row in rows):
+        from test1.market21 import RULE as rule, SUPPORTED
+        _need(len(rows)==1 and rows[0]['market_rule']==rule and
+              (rows[0]['provider'],rows[0]['dataset_hint']) in SUPPORTED, 'MARKET_SCOPE')
     content = {k: v for k, v in s.items() if k != 'verification'}
-    return dict(rule=RULE, partition=digest(encode([RULE, identity])),
+    return dict(rule=rule, partition=digest(encode([rule, identity])),
                 payload_sha256=digest(encode(content)), status=s['status'],
                 counts={k: len(s[k]) for k in ('bronze', 'raw', 'silver', 'gold')},
                 source_rows=s['raw_rows'], first_day=min(days, default=None),

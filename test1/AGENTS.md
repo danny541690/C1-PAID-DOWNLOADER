@@ -25,3 +25,9 @@ Reserve intent and candidate IDs before a write. Read back saved rows and
 ancestry before cursor advancement. Do not place private IDs, data or exceptions
 in public logs. No new permissions. No new cron. One segment stream for this
 frozen scope; code/input drift needs explicit reconciliation. REVIEW is not PASS.
+
+Investment V2.1 compatibility
+Only a caller explicitly supplying market_rule=J099_MARKET_21 selects the eight
+new report projections. Preserve earlier partition replay without the marker.
+Keep native units, missing values and table/row provenance. Never infer a Gold
+formula from a column name or merge price and return indices.

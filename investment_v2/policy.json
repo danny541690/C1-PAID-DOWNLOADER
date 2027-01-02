@@ -35,5 +35,10 @@
   ],
   "backer_probe_hours": 24,
   "backer_probe_day": "2026-12-18",
-  "backer_auto_purchase": false
+  "backer_auto_purchase": false,
+  "market_projection_rule": "J099_MARKET_21",
+  "single_transport_recovery": true,
+  "official_cooldown_seconds": 900,
+  "reuse_repair_scope": true,
+  "version": "2.1-rc1"
 }

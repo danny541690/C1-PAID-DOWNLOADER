@@ -6,7 +6,7 @@ from collections import defaultdict
 from zoneinfo import ZoneInfo
 from bronze_auto.journal import digest,canonical,MissingObject
 from bronze_auto.policy import can_attempt,open_recovery
-from . import engine,history,publish,correction,native_check,backer
+from . import engine,history,publish,correction,native_check,backer,recovery21
 from .startup import start,probe,POLICY
 from .ledger import pack,checked,reserve,put,summary,require,stamp
 
@@ -46,6 +46,8 @@ def recover(ctx,b):
 
 def repair(ctx,b,keys):
     s=b.state
+    if b.scope=='repair' and POLICY['single_transport_recovery']:
+        recovery21.recover_tpex(b,keys)
     for k in keys:
         r=s['jobs'][k]
         if r['provider']==engine.finmind.BACK and backer.closed(s):
@@ -70,7 +72,20 @@ def repair(ctx,b,keys):
             last=r.get('error',{}).get('revision')
             if r.get('bronze'):
                 # Do not spend a network attempt for an unbound formula.
-                if last and last!=b.rev and r.get('convert_count',1)<3 and (r['status']!='PARTIAL_CANDIDATE' or r.get('validation',{}).get('rule')!=engine.pipeline.RULE):
+                issues=r.get('error',{}).get('observed',{}).get('issues',[])
+                upgrade=(r['status']=='QUARANTINE' and 'MARKET_CONTRACT_REQUIRED' in issues
+                         and (r['provider'],r['dataset']) in engine.market21.SUPPORTED
+                         and r.get('market_rule')!=engine.market21.RULE
+                         and r['bronze'].get('status')=='ACCEPTED' and r.get('raw_ref'))
+                if upgrade:
+                    previous={p:r.get(p) for p in ('partition','validation','error','raw_ref')}
+                    r.setdefault('layer_history',[]).append(previous)
+                    b.log('UPGRADE_MARKET_RULE',key=k,previous=previous,rule=engine.market21.RULE)
+                    r.pop('partition',None)
+                    r.pop('validation',None)
+                    r.update(market_rule=engine.market21.RULE,status='BRONZE')
+                elif (r['status']=='CONVERSION_HOLD' and last and last!=b.rev
+                      and r.get('convert_count',1)<3):
                     r['convert_count']=r.get('convert_count',1)+1
                     r['status']='BRONZE'
             elif can_attempt(attempt,'download'):
@@ -126,8 +141,29 @@ def finish(ctx,b,mode,runinfo):
             target['actual'].append(row.get('period'))
         if row.get('error') or k in s.get('publish_errors',{}):
             target['hold'].append(dict(key=k,period=row['requested'],stage=row['status']))
+    # Orthogonal measures: a raw file can be available AND waiting for a formula.
+    from collections import Counter
+    frozen=set(s.get('frozen',[]))
+    sub={k:s['jobs'][k] for k in frozen}
+    bronze={k for k,r in sub.items() if r.get('bronze',{}).get('status')=='ACCEPTED'}
+    issues=Counter(code for r in sub.values() for code in
+        r.get('error',{}).get('observed',{}).get('issues',[]) if isinstance(code,str))
+    view['progress']=dict(frozen=len(frozen),bronze=len(bronze),source_gaps=sorted(frozen-bronze),
+        layer_issues=dict(issues),verification_overlap=sorted((frozen-bronze)&set(s.get('publish_errors',{}))),
+        layers={field:sum(bool(r.get('validation',{}).get('counts',{}).get(field,0)) for r in sub.values())
+                for field in ('raw','silver','gold')},
+        pending_revisions=[k for k,entries in s.get('revisions',{}).items()
+            if any(e.get('status') in ('INTENT','REVALIDATE','READ_RETRY','SAVE_PENDING') for e in entries.values())],
+        gold_unbound=[k for k,r in sub.items() if 'NO_BOUND_GOLD_FORMULA' in
+                      r.get('error',{}).get('observed',{}).get('issues',[])],
+        market_rules={k:r['market_rule'] for k,r in sub.items() if r.get('market_rule')},
+        provisional_mops=[k for k,r in sub.items() if r['provider']=='MOPS'
+                          and r.get('bronze',{}).get('row_count')==1])
+    view['source_cooldown']=s.get('source_cooldown',{})
     view['scope_quality']={}
     for scope_id,outcome in s.get('publish_checks',{}).items():
+        if outcome.get('verified_run')!=b.run or outcome.get('verified_revision')!=b.rev:
+            continue
         counts=outcome.get('counts',{})
         if counts and len(counts)==len(outcome['required']):
             for unit in {i['unit'] for i in counts.values()}:
@@ -140,6 +176,8 @@ def finish(ctx,b,mode,runinfo):
         else:
             view['scope_quality'][scope_id]=quality(None,None)
     view['execution']='PARTIAL' if (s.get('unknown') or view['open_errors'] or
+        s.get('publish_errors') or view['progress']['pending_revisions'] or
+        s.get('uncertain') or s.get('native_pending') or s.get('publish_pending') or
         view['history_issues'] or view['remaining_history'] or any(not r.get('bronze')
         and r.get('status')!='DISCOVERED' for r in s['jobs'].values())) else 'PROCESSED'
     payload=pack(view)
@@ -158,6 +196,9 @@ def due(s,keys,now):
         return True
     for k in keys:
         job=s['jobs'].get(k)
+        if (job and job.get('status')!='BRONZE' and not job.get('replay')
+                and s.get('source_cooldown',{}).get(job['provider'],0)>now):
+            continue
         if job and job['provider']==engine.finmind.BACK and backer.closed(s):
             continue
         if not job or job['status']=='BRONZE':
@@ -193,7 +234,17 @@ def execute(ctx,b,mode,workers,now,deadline):
     if mode in ('catchup','incremental','sample','repair','tick','full','history') and backer.closed(s):
         backer.check(b)
     if mode!='history':
-        tasks,unknown=cached or engine.planner(ctx,now)
+        if mode=='repair' and POLICY['reuse_repair_scope'] and s.get('frozen'):
+            # Preserve yesterday's unprocessed routes even if the planner has rolled over.
+            require(len(set(s['frozen']))==len(s['frozen']) and all(
+                engine.task_identity(s['jobs'][k]['task'])==k for k in s['frozen']), 'REPAIR_KEY_DRIFT')
+            tasks=[dict(s['jobs'][k]['task']) for k in s['frozen']]
+            for t in tasks:
+                if t['provider']=='MOPS':
+                    t['publication_cutoff']=now.date().isoformat()
+            unknown=s.get('unknown',[])
+        else:
+            tasks,unknown=cached or engine.planner(ctx,now)
         if mode=='sample':
             # One verified TWSE object, one formerly quarantined TPEx and one paid day.
             tasks=[t for t in tasks if t['period']=='2026-12-23' and (t['provider'],t['dataset']) in
@@ -229,7 +280,7 @@ def execute(ctx,b,mode,workers,now,deadline):
                 if set(fixed)&set(others):
                     result['native']=native_check.run(ctx,b,others,deadline,release=release and not unresolved_catalog)
                 for k in result['repaired']:
-                    if k not in s.get('publish_errors',{}) and any(k in v['verified'] for v in s.get('publish_checks',{}).values()):
+                    if publish.currently_verified(b,k):
                         for row in s['revisions'][k].values():
                             if row['status']=='REVALIDATE' and row.get('replacement')==s['jobs'][k]['raw_ref']:
                                 row.update(status='VERIFIED',verified_run=b.run)

@@ -18,13 +18,15 @@ _OFFICIAL = {"TWSE", "TPEx", "TAIFEX", "MOPS", "TDCC", "NDC"}
 
 
 def _input(b, key):
-    job = b.state["jobs"][key]
+    job = publish._accepted_input(b, key)
     task, bronze, raw = job["task"], job["bronze"], job["raw_ref"]
     pair = (task["provider"], task["dataset"])
     require(pair[0] in _OFFICIAL and pair not in publish._PAIRS and pair[1] != "publication_catalog"
             and task_identity(task) == key, "NON_NATIVE_SCOPE")
-    require(bronze["status"] == "ACCEPTED" and bronze["meta"]["readback_verified"] is True and
-            bronze["meta"]["sha256"] == raw["sha256"] and bronze["period"] == job["period"], "BRONZE_DRIFT")
+    meta = bronze.get("meta") or {}
+    require(meta.get("readback_verified") is True and meta.get("sha256") == raw["sha256"]
+            and meta.get("native_key_sha256") and bronze.get("row_count")
+            and bronze.get("period") and bronze["period"] == job.get("period"), "BRONZE_DRIFT")
     partition = task.get("route_scope") or "0"
     spec, = [s for s in sources.default_specs() if (s["provider"], s["dataset"]) == pair
              and (s.get("route_scope") or "0") == partition]
@@ -40,9 +42,14 @@ def _input(b, key):
     return task, raw, bronze
 
 
-def _population(task, reply):
-    require(reply.get("independent_fetch") is True and reply.get("observed_at") and
+def _check_reference(task, reply):
+    require(reply.get("status") == 200 and reply.get("complete") is True and not reply.get("truncated")
+            and reply.get("independent_fetch") is True and reply.get("observed_at") and
             reply.get("request_url") == task["request_url"], "REFERENCE_RECEIPT_REQUIRED")
+
+
+def _population(task, reply):
+    _check_reference(task, reply)
     return _records(task, reply)[0]
 
 
@@ -77,8 +84,8 @@ def _records(task, reply):
 def _compare(ctx, b, key, item):
     task, source, bronze = item
     proof = b.state["publish_references"][key]
-    require(proof["ref"]["id"] != source["id"] and proof["info"]["independent_fetch"] is True,
-            "REFERENCE_IDENTITY")
+    require(proof["ref"]["id"] != source["id"], "REFERENCE_IDENTITY")
+    _check_reference(task, proof["info"])
     refstats, expected = _records(task, dict(proof["info"], body=checked(b.store, proof["ref"])))
     require(refstats == proof["population"], "NATIVE_REFERENCE_DRIFT")
     body = ctx.read(source)
@@ -86,12 +93,25 @@ def _compare(ctx, b, key, item):
     actual, observed = _records(task, dict(status=200, complete=True, body=body))
     require(actual["period"] == bronze["period"] and actual["primary_rows"] == bronze["row_count"] and
             actual["native_key_sha256"] == bronze["meta"]["native_key_sha256"], "BRONZE_RECEIPT_MISMATCH")
-    matches = sum(observed.get(k) == v for k, v in expected.items())
+    common = expected.keys() & observed.keys()
+    matches = sum(observed[k] == expected[k] for k in common)
     receipt = dict(expected=len(expected), verified=matches, extra=len(observed.keys() - expected.keys()),
+                   changed=len(common) - matches,
                    missing=len(expected.keys() - observed.keys()), unit=refstats["unit"],
                    reference_period=refstats["period"], actual_period=actual["period"],
                    same_file=actual["file_hash"] == refstats["file_hash"], accepted=actual == refstats)
     return dict(raw=source, evidence=proof, native=actual, receipt=receipt)
+
+
+def difference(receipt):
+    """A matching primary table does not prove all other tables, notes and fields match."""
+    if receipt["reference_period"] != receipt["actual_period"]:
+        return "NATIVE_PERIOD_CHANGED"
+    if receipt["missing"] or receipt["extra"]:
+        return "NATIVE_KEY_DIFFERENCE"
+    if receipt["verified"] != receipt["expected"]:
+        return "NATIVE_VALUE_DIFFERENCE"
+    return "NATIVE_FILE_DRIFT"
 
 
 def run(ctx, b, keys, deadline, release=False):
@@ -126,7 +146,9 @@ def run(ctx, b, keys, deadline, release=False):
             piece = _compare(ctx, b, k, inputs[k])
             receipt = piece["receipt"]
             counts[k] = receipt
-            require(receipt["accepted"], "NATIVE_CONTENT_OR_PERIOD_CHANGED")
+            if not receipt["accepted"]:
+                publish._fail(b, k, "NATIVE_COMPARE", difference(receipt), comparison=receipt)
+                continue
             pieces[k] = piece
             b.state.get("publish_errors", {}).pop(k, None)
         except StaleWriter:
@@ -136,10 +158,13 @@ def run(ctx, b, keys, deadline, release=False):
     by_unit = {}
     for receipt in counts.values():
         unit = by_unit.setdefault(receipt["unit"], Counter())
-        for name in ("expected", "verified", "missing", "extra"):
+        for name in ("expected", "verified", "missing", "extra", "changed"):
             unit[name] += receipt[name]
-    result.update(verified=len(pieces), by_unit=by_unit, unknown_files=len(keys) - len(counts))
+    result.update(verified=len(pieces), by_unit=by_unit, known_files=len(counts),
+                  unknown_files=len(keys) - len(counts))
     check = dict(input_sha256=frozen, required=keys, verified=sorted(pieces), counts=counts,
+                 verified_run=b.run, verified_revision=b.rev,
+                 bindings={k: publish._binding(b, k) for k in pieces},
                  complete=len(keys) == len(pieces))
     b.state["publish_checks"][scope] = check
     b.commit("NATIVE_CHECK", scope=scope, **check)

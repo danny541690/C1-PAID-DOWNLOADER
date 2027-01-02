@@ -14,6 +14,9 @@ from bronze_auto.journal import digest,canonical,MissingObject,JournalError
 from . import finmind,official,pipeline,backer
 from .ledger import checked,require,pack,unpack,reserve,put,stamp
 from .startup import POLICY
+from . import recovery21
+from test1 import market21
+require(POLICY['market_projection_rule']==market21.RULE,'MARKET_RULE_DRIFT')
 
 RATE=json.loads((Path(__file__).resolve().parents[1]/'bronze_auto/config.json').read_bytes())['requests_per_hour']
 RATE['FinMind_shared']=min(RATE['FinMind_shared'],POLICY['shared_limit'])
@@ -141,6 +144,10 @@ def install(b,k,ref,resp,readback):
             r.pop(field,None)
     r.update(status='BRONZE',raw_ref=ref,period=result['period'],bronze=result,
              revision=r['revision']+1,replay=None,observed_at=resp.get('observed_at'))
+    if (r['provider'],r['dataset']) in market21.SUPPORTED:
+        r['market_rule']=market21.RULE
+    if r.get('prior_replay') is False and r['provider']=='TAIFEX':
+        recovery21.resume_taifex(b,k)
     r.pop('error',None)
     b.log('BRONZE_READBACK',key=k,ref=ref,period=r['period'],rows=result['row_count'],
           revision=r['revision'],prior=r['prior'],level='L0' if r.get('prior')=='VERIFIED' else 'L1')
@@ -163,6 +170,8 @@ def layer_group(k,r):
     row=dict(id=ref['id'],parent=ref['parent'],name=ref['name'],size=int(ref['size']),revision=ref['sha256'],
              provider=r['provider'],dataset_hint=r['dataset'],task=k,lane='daily',observed='BRONZE',
              used=0)
+    if r.get('market_rule'):
+        row['market_rule']=r['market_rule']
     if r['task']['api_mode']=='MARKET_DAY':
         row['expected_day']=r['period']
     return [row]
@@ -227,7 +236,8 @@ def choose(s,keys,width,stops,now):
         p=r['provider']
         if p==finmind.BACK and backer.closed(s):
             continue
-        if not r.get('replay') and (p in stops or source_account(p) in stops):
+        if not r.get('replay') and (p in stops or source_account(p) in stops or
+                s.get('source_cooldown',{}).get(p,0)>now):
             continue
         buckets[source_account(p)].append(k)
     chosen=[]
@@ -335,7 +345,7 @@ def daily(ctx,b,keys,workers,deadline,client=None,limit=None,account=finmind.acc
                     balance={name:n-1 for name,n in balance.items()}
                 reserve_attempt(a,'download')
             selected.append(k)
-            r.update(status='INTENT')
+            r.update(status='INTENT',prior_replay=bool(r.get('replay')))
             s.setdefault('last',{})[acct]=time.time()
         if not selected:
             if b.events:
@@ -355,6 +365,7 @@ def daily(ctx,b,keys,workers,deadline,client=None,limit=None,account=finmind.acc
                 children=[register(s,ctx.cp,t2) for t2 in info['children']]
                 s['frozen']=sorted(set(s['frozen'])|set(children))
                 s['basis']=digest(canonical([s['frozen'],s.get('unknown',[])]))
+                s['targets']={p:sum(jobs[n]['provider']==p for n in s['frozen']) for p in POLICY['sources']}
                 r.update(status='DISCOVERED',children=children,catalog=info['meta'])
                 r.pop('error',None)
                 keys.extend(x for x in children if x not in keys)
@@ -373,6 +384,10 @@ def daily(ctx,b,keys,workers,deadline,client=None,limit=None,account=finmind.acc
                     stops.add(source_account(t['provider']) if status=='QUOTA' or resp.get('status')==429 else t['provider'])
                     error(b,k,'FETCH',info['reason'],'L3','DEFERRED',http=resp.get('status'))
                     r['after']=time.time()+(3600 if status=='QUOTA' else 900)
+                    if t['provider'] not in FM:
+                        cooldown=s.setdefault('source_cooldown',{})
+                        cooldown[t['provider']]=max(cooldown.get(t['provider'],0),r['after'],
+                            time.time()+POLICY['official_cooldown_seconds'])
                     if t['provider'] in FM and status=='QUOTA':
                         s['fm_wait_until']=time.time()+3600
                     if t['provider']==finmind.BACK and status=='AUTH':
@@ -406,4 +421,5 @@ def daily(ctx,b,keys,workers,deadline,client=None,limit=None,account=finmind.acc
         done+=len(selected)
         layers(ctx,b,selected)
         width=max(1,width//2) if 2*faults>=len(selected) else min(workers,width+1)
-    return dict(processed=done,blocked=sorted(stops),statuses=dict(Counter(jobs[k]['status'] for k in keys)))
+    return dict(processed=done,processed_unit='dispatches_including_retries',
+                unique_frozen=len(set(keys)),blocked=sorted(stops),statuses=dict(Counter(jobs[k]['status'] for k in keys)))

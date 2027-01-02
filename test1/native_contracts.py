@@ -171,6 +171,7 @@ class Candidates:
     def __init__(self, item):
         self.provider = item["provider"]
         self.hint = item.get("dataset_hint")
+        self.market_rule = item.get("market_rule")
         self.source_name = item.get("name", "")
         self.expected_day = _day(str(item["expected_day"])) if item.get("expected_day") else None
         self.expected_prefix = ""
@@ -227,6 +228,14 @@ class Candidates:
         self.inferred_days[self.member] = day
         if isinstance(obj.get("params"), dict) and obj["params"].get("date"):
             require(_day(str(obj["params"]["date"])) == day, "REQUEST_DATE")
+        if self.market_rule is not None:
+            # Only new, explicitly versioned partitions use these projections.
+            # Old receipts must remain reproducible under their original rules.
+            if __package__:
+                from .market21 import project
+            else:
+                from market21 import project
+            return project(self, obj, tables, day)
         tse = self.provider == "TWSE"
         market, symbol, close = ("TSE", "證券代號", "收盤價") if tse else ("OTC", "代號", "收盤")
         matches = []
