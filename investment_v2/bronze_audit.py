@@ -39,7 +39,7 @@ def begin(ctx,b,cutoff,workers):
     require(not s['control']['auto'],'LEGACY_AUTO')
     if 'bronze_audit' not in s:
         require(b.seq==1096 and b.head['sha256']==BASE,'RECONCILE_NEW_HEAD')
-        require(unpack(checked(b.store,s['report']))['mode']=='repair','PREVIOUS_REPORT')
+        require(unpack(checked(ctx.audit,s['report']))['mode']=='repair','PREVIOUS_REPORT')
         s['bronze_audit']=dict(protocol=PROTOCOL,base=b.head,started=stamp(),root=ctx.bronze,
             cutoff=cutoff,workers=workers,files=0,folders=0,excluded=[],restricted=[],census=[],
             content=[],cursor=0,comparisons=[],compared=0,pair_counts={},pair_reasons={},
@@ -115,7 +115,7 @@ class Journal:
     def __init__(self,ctx,b,a):
         self.ctx,self.b,self.a=ctx,b,a
     def store(self,kind):
-        return self.b.store if kind=='result' else self.ctx.audit
+        return self.ctx.audit
     def read(self,ref,kind='census'):
         doc=unpack(checked(self.store(kind),ref))
         require(doc['kind']==kind and doc['root']==self.a['root'] and

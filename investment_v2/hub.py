@@ -311,7 +311,8 @@ def main():
     except Exception as exc:
         import re,traceback
         frame=traceback.extract_tb(exc.__traceback__)[-1]
-        code=str(exc) if isinstance(exc,ValueError) and re.fullmatch(r'[A-Z_0-9]{3,55}',str(exc)) else 'CHECK_PRIVATE_LEDGER'
+        token=str(exc) if isinstance(exc,ValueError) else getattr(exc,'code','')
+        code=str(token) if re.fullmatch(r'[A-Z_0-9]{3,55}',str(token)) else 'CHECK_PRIVATE_LEDGER'
         print('HUB HOLD',step,type(exc).__name__,frame.name,frame.lineno,code)
         raise SystemExit(1) from None
 

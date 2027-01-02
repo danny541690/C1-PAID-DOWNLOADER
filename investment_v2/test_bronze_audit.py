@@ -48,6 +48,18 @@ class Audit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'UNRESOLVED_SEGMENT'):
             self.j.save('census',self.seg)
 
+    def test_cp1096_report_is_in_audit_store_only(self):
+        ctx=self.ctx
+        report=pack(dict(mode='repair'))
+        ref=put(ctx.audit,reserve(ctx.audit,'prior.json.gz',report),report)
+        state={'control':{'auto':False},'report':ref}
+        writes=[]
+        b=SimpleNamespace(state=state,seq=1096,store=ctx.ledger,head={'sha256':audit.BASE},
+                          commit=lambda kind,**kw:writes.append(kind))
+        a=audit.begin(ctx,b,'2027-01-02',2)
+        self.assertEqual(writes,['BRONZE_BEGIN'])
+        self.assertIs(audit.Journal(ctx,b,a).store('result'),ctx.audit)
+
     def test_isolation(self):
         with patch.object(audit,'run',return_value={'execution':'CONTINUE'}) as call, \
              patch.object(hub,'recover',side_effect=AssertionError), \
