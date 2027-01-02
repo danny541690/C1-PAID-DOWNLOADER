@@ -40,5 +40,16 @@
   "single_transport_recovery": true,
   "official_cooldown_seconds": 900,
   "reuse_repair_scope": true,
-  "version": "2.1-rc1"
+  "version": "2.1-rc1",
+  "bronze_audit": {
+    "workers": 2,
+    "max_workers": 8,
+    "batch": 540,
+    "minutes": 11,
+    "pilot_batches": 2,
+    "release": false,
+    "downstream": false,
+    "repair_slow_threshold": 0.99,
+    "source_attempts": 3
+  }
 }

@@ -1,4 +1,5 @@
 import os
+import subprocess
 import json
 from pathlib import Path
 from bronze_auto.controller import task_identity
@@ -12,11 +13,21 @@ def start(mode):
             os.getenv('GITHUB_REF') in ('refs/heads/codex/investment-v2','refs/heads/main')
             and os.getenv('GITHUB_EVENT_NAME') in ('workflow_dispatch','schedule')
             and os.getenv('GITHUB_JOB')=='hub' and os.getenv('GITHUB_ACTIONS')=='true','HUB_ONLY')
+    rev=os.environ['GITHUB_SHA']
+    if mode=='bronze_audit':
+        branch=os.environ['GITHUB_REF']
+        require(os.getenv('GITHUB_EVENT_NAME')!='schedule' or branch=='refs/heads/main','SCHEDULER_REF')
+        if branch=='refs/heads/main':
+            rev=os.environ['BRONZE_WORKER_SHA']
+        require(subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()==rev,'CHECKOUT_DRIFT')
+        rules=POLICY[mode]
+        require(rules['downstream'] is False and rules['release'] is False and
+                rules['source_attempts']==POLICY['max_attempts']==3,'BRONZE_ONLY')
     ctx=Context()
     rid=os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']
     epoch=int(os.environ['GITHUB_RUN_NUMBER'])*10000+int(os.environ['GITHUB_RUN_ATTEMPT'])
-    book=Book(ctx.ledger,rid,epoch,os.environ['GITHUB_SHA'],mode)
-    book.log('CONTEXT',mode=mode,sources=ctx.sources)
+    book=Book(ctx.ledger,rid,epoch,rev,mode)
+    book.log('CONTEXT',mode=mode,sources=ctx.sources,workflow=os.environ['GITHUB_SHA'])
     return ctx,book
 
 def probe(ctx,b):

@@ -1,5 +1,5 @@
 name: JARVIS shared Hub
-run-name: Investment V2.0 | ${{ inputs.mode || (github.event_name == 'schedule' && 'tick' || 'offline') }}
+run-name: Investment V2.2 | ${{ inputs.mode || (github.event_name == 'schedule' && 'bronze_audit' || 'offline') }}
 on:
   push:
     branches: ['codex/investment-v2']
@@ -10,12 +10,12 @@ on:
     inputs:
       mode:
         type: choice
-        options: [pilot, sample, plan, catchup, incremental, repair, history, verify, publish, full, enable, disable]
-        default: pilot
+        options: [bronze_audit]
+        default: bronze_audit
         required: true
       workers:
         type: string
-        default: '4'
+        default: '2'
         required: false
 permissions:
   contents: read
@@ -27,7 +27,7 @@ jobs:
   hub:
     if: github.repository == 'danny541690/C1-PAID-DOWNLOADER' && (github.ref == 'refs/heads/codex/investment-v2' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
-    timeout-minutes: 255
+    timeout-minutes: 28
     env:
       PYTHONDONTWRITEBYTECODE: '1'
       PYTHONPATH: vendor_daily:scripts/jarvis099_bronze_migration:test1
@@ -38,16 +38,13 @@ jobs:
       - name: Offline contracts
         run: |
           python3 -m pip install -q -r test1/requirements.txt
-          python3 -B -m unittest discover -s investment_v2 -t .
-          python3 -B -m unittest test1.test_native_contracts
+          python3 -B -m unittest discover -s investment_v2 -t . -p 'test_bronze*.py'
       - name: Single Hub
-        if: github.event_name != 'push'
+        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'bronze_audit')
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
-          FINMIND_FREE_TOKEN: ${{ secrets.FINMIND_FREE_TOKEN }}
-          FINMIND_BACKER_TOKEN: ${{ secrets.FINMIND_BACKER_TOKEN }}
-          WORKERS: ${{ inputs.workers || '4' }}
-          MODE: ${{ inputs.mode || (github.event_name == 'schedule' && 'tick' || 'offline') }}
+          WORKERS: ${{ inputs.workers || '2' }}
+          MODE: ${{ inputs.mode || (github.event_name == 'schedule' && 'bronze_audit' || 'offline') }}
         run: python3 -B -m investment_v2.hub

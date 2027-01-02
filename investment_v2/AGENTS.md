@@ -26,3 +26,12 @@ a fresh check bound to this input, run, partition and revision to close them.
 Unconfirmed units, delayed filings, missing metrics, catalog gaps and unverified
 financial values stay visible. Neither a workflow success nor a projection is
 a release. Do not enable automatic runs or publish through repair.
+
+## Investment V2.2 active mandate
+
+1. Use the existing Hub, private T2 receipts and sole IV2 checkpoint successor. Verify the pinned worker, prior report, CP13443 and old open operations. The only live entry is bronze_audit. Push runs isolated tests only.
+2. Freeze current Bronze metadata through paginated parent queries. Old register hints require matching identity, path, parent and bytes. Preserve unknown universes, blocked folders, duplicate paths, XQ manual evidence and unresolved revisions.
+3. Inspect originals without downstream parsing jobs, projected partitions, normalizations, releases or historical re-downloads. Reuse exact evidence. Denials require a recovery signal. Original incident budgets continue. New incidents allow at most three attempts including the first. No new paid access.
+4. Require independently read bytes and applicable financial evidence. Keep technical matches separate. A known 99% may slow repairs only. Unknown denominators, outstanding writes, unresolved required gaps or unverified required values block PASS.
+5. Persist source reservations, immutable segments and their readbacks through the same checkpoint chain. Readers have no commit authority. Reconcile by reserved ID before progress. Never reinterpret an uncertain result as absence.
+6. Keep errors, repairs and provenance private. Only the existing Hub may resume. It must stop at Bronze even after full acceptance. A future scope change must first reconcile this handoff.

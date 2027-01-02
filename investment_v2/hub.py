@@ -10,7 +10,7 @@ from . import engine,history,publish,correction,native_check,backer,recovery21
 from .startup import start,probe,POLICY
 from .ledger import pack,checked,reserve,put,summary,require,stamp
 
-MODES=('pilot','sample','plan','catchup','incremental','repair','history','verify','publish','full','enable','disable','tick')
+MODES=('bronze_audit','pilot','sample','plan','catchup','incremental','repair','history','verify','publish','full','enable','disable','tick')
 
 def quality(expected,matched,*,critical=0):
     """Only for a frozen historical population. Never a release decision."""
@@ -215,6 +215,10 @@ def due(s,keys,now):
 
 def execute(ctx,b,mode,workers,now,deadline):
     s=b.state
+    if mode=='bronze_audit':
+        from . import bronze_audit
+        return bronze_audit.run(ctx,b,workers,now,deadline,POLICY[mode])
+    require('bronze_audit' not in s,'BRONZE_HANDOFF_REQUIRED')
     if mode=='pilot':
         return {'pilot':probe(ctx,b)}
     if mode=='tick' and (not s['control']['auto'] or time.time()<s.get('next_check',0)):
@@ -295,23 +299,20 @@ def main():
     mode=os.getenv('MODE') or 'pilot'
     step='START'
     try:
-        require(mode in MODES,'MODE')
-        workers=int(os.getenv('WORKERS') or POLICY['workers'])
-        require(1<=workers<=POLICY['worker_max'],'WORKERS')
-        if os.getenv('GITHUB_EVENT_NAME')=='schedule':
-            require(mode=='tick','TICK_ONLY')
-        deadline=time.monotonic()+60*(12 if mode=='sample' else 11 if mode=='tick' else POLICY['minutes'])
+        require(mode=='bronze_audit','BRONZE_ONLY')
+        rules=POLICY[mode]
+        workers=int(os.getenv('WORKERS') or rules['workers'])
+        require(1<=workers<=rules['max_workers'],'WORKERS')
+        deadline=time.monotonic()+60*rules['minutes']
         ctx,b=start(mode)
         step='RUN'
         view=execute(ctx,b,mode,workers,dt.datetime.now(ZoneInfo('Asia/Taipei')),deadline)
-        print('IV2 RESULT',mode,view.get('execution',view.get('pilot',{}).get('status','HOLD')),
-              'official',view.get('info',{}).get('official',{}).get('status','NOT_RELEASED'))
-        if mode=='pilot' and view['pilot']['status']!='ACCEPTED':
-            raise SystemExit(2)
-        if mode in ('publish','full') and (view.get('info',{}).get('official',{}).get('status')!='COMMITTED' or view.get('info',{}).get('native',{}).get('status')!='COMMITTED'):
-            raise SystemExit(2)
+        print('IV2 RESULT',mode,view['execution'],'downstream HOLD')
     except Exception as exc:
-        print('HUB HOLD',step,type(exc).__name__)
+        import re,traceback
+        frame=traceback.extract_tb(exc.__traceback__)[-1]
+        code=str(exc) if isinstance(exc,ValueError) and re.fullmatch(r'[A-Z_0-9]{3,55}',str(exc)) else 'CHECK_PRIVATE_LEDGER'
+        print('HUB HOLD',step,type(exc).__name__,frame.name,frame.lineno,code)
         raise SystemExit(1) from None
 
 if __name__=='__main__':
